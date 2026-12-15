@@ -484,14 +484,19 @@ class CookieKeepaliveManager:
 
         返回: (browser_used, cookie_updates, note)
         """
+        from .browser_manager import ensure_headless_browser
+
+        auto_install = bool(
+            self.settings.get_section_value("network", "auto_install_browser", True)
+        )
+        ready, launch_kwargs = await ensure_headless_browser(auto_install=auto_install)
+        if not ready:
+            return False, {}, "playwright_unavailable"
+
         try:
             from playwright.async_api import async_playwright
         except Exception:
             return False, {}, "playwright_unavailable"
-
-        browsers_dir = Path("/AstrBot/data/plugin_data/astrbot_plugin_browser/browsers")
-        if browsers_dir.exists() and not os.environ.get("PLAYWRIGHT_BROWSERS_PATH"):
-            os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(browsers_dir)
 
         nav_url = target.browser_url or target.url
         parsed_url = urlsplit(nav_url)
@@ -532,15 +537,7 @@ class CookieKeepaliveManager:
         updates: dict[str, str] = {}
         try:
             async with async_playwright() as p:
-                browser = await p.chromium.launch(
-                    headless=True,
-                    args=[
-                        "--no-sandbox",
-                        "--disable-setuid-sandbox",
-                        "--disable-dev-shm-usage",
-                        "--disable-blink-features=AutomationControlled",
-                    ],
-                )
+                browser = await p.chromium.launch(**launch_kwargs)
                 try:
                     context = await browser.new_context(**context_kwargs)
                     await context.add_cookies(pw_cookies)

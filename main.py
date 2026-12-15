@@ -96,6 +96,36 @@ class LinkContextParserPlugin(Star):
         await self._web_settings.normalize_existing_cookies()
         self._apply_runtime_fields()
         self.cookie_keepalive.start()
+        if bool(
+            self._web_settings.get_section_value(
+                "network", "cookie_keepalive_browser_enable", True
+            )
+        ):
+            auto_install = bool(
+                self._web_settings.get_section_value(
+                    "network", "auto_install_browser", True
+                )
+            )
+            asyncio.create_task(
+                self._warm_check_browser(auto_install=auto_install),
+                name="link_parser_browser_check",
+            )
+
+    @staticmethod
+    async def _warm_check_browser(*, auto_install: bool) -> None:
+        try:
+            from .browser_manager import ensure_headless_browser, find_existing_browser
+
+            pw_dir, exe_path = find_existing_browser()
+            if pw_dir or exe_path:
+                logger.info(
+                    f"[链接前置解析] 已检测到本机无头浏览器: {exe_path or pw_dir}"
+                )
+                return
+            if auto_install:
+                await ensure_headless_browser(auto_install=True)
+        except Exception as exc:
+            logger.debug(f"[链接前置解析] 启动检测无头浏览器跳过: {exc}")
 
     async def terminate(self) -> None:
         self.cookie_keepalive.stop()
@@ -396,6 +426,8 @@ class LinkContextParserPlugin(Star):
             target_label = f"ao3:{target[0]}"
         elif kind == "music":
             target_label = f"{target[0]}:{target[1]}"
+        elif kind == "generic_web":
+            target_label = f"web:{target}"
         else:
             target_label = getattr(target, "name", kind)
         logger.info(

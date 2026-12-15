@@ -17,6 +17,7 @@ from astrbot.api.message_components import Json, Plain
 from astrbot.core.utils.astrbot_path import get_astrbot_data_path
 
 from .ao3_parser import Ao3Parser
+from .generic_web_parser import GenericWebParser
 from .lofter_parser import LofterParser
 from .music_parser import MusicParser
 from .settings_service import (
@@ -24,6 +25,7 @@ from .settings_service import (
     LinkContextSettingsService,
     ParserRuntimeConfigView,
 )
+from .url_expander import expand_short_urls_in_text
 from .video_analyzer import VideoAnalyzer
 
 MUSIC_PLATFORM_KEYS = (
@@ -127,18 +129,14 @@ class MultiPlatformBridge:
             return bool(self._mp_api)
         self._mp_module_loaded = True
         try:
-            base_pkg = "data.plugins.astrbot_plugin_multi_parser"
-            msg_ctx = importlib.import_module(f"{base_pkg}.services.message_context")
-            comp_cfg = importlib.import_module(
-                f"{base_pkg}.services.composition.configuration"
-            )
-            auth_mod = importlib.import_module(
-                f"{base_pkg}.services.authentication.service"
-            )
-            media_mod = importlib.import_module(f"{base_pkg}.core.media")
-            reg_mod = importlib.import_module(f"{base_pkg}.platforms.registry")
-            contracts_mod = importlib.import_module(f"{base_pkg}.core.contracts")
-            http_mod = importlib.import_module(f"{base_pkg}.core.http")
+            from .vendor_multi_parser.core import contracts as contracts_mod
+            from .vendor_multi_parser.core import http as http_mod
+            from .vendor_multi_parser.core import media as media_mod
+            from .vendor_multi_parser.platforms import registry as reg_mod
+            from .vendor_multi_parser.services import message_context as msg_ctx
+            from .vendor_multi_parser.services.authentication import service as auth_mod
+            from .vendor_multi_parser.services.composition import configuration as comp_cfg
+
             self._mp_api = {
                 "extract_context": msg_ctx.extract_context,
                 "context_from_segments": msg_ctx.context_from_segments,
@@ -155,43 +153,13 @@ class MultiPlatformBridge:
             return True
         except Exception as exc:
             logger.warning(
-                f"[链接前置解析] 无法导入多平台解析核心模块，将仅启用 LOFTER: {exc}"
+                f"[链接前置解析] 无法导入内置多平台解析模块，将仅启用独立解析器: {exc}"
             )
             self._mp_api = {}
             return False
 
-    def _load_legacy_multi_parser_cookies(self) -> dict[str, str]:
-        if self._legacy_cookies_cache is not None:
-            return self._legacy_cookies_cache
-        cookies: dict[str, str] = {}
-        for cfg_path in (
-            Path(get_astrbot_data_path()) / "config" / "astrbot_plugin_multi_parser_config.json",
-            Path(__file__).resolve().parents[2] / "config" / "astrbot_plugin_multi_parser_config.json",
-        ):
-            try:
-                if cfg_path.is_file():
-                    raw = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
-                    if isinstance(raw, dict) and isinstance(raw.get("cookies"), dict):
-                        for k, v in raw["cookies"].items():
-                            if isinstance(v, str) and v.strip():
-                                cookies[str(k)] = v.strip()
-                    break
-            except Exception as exc:
-                logger.debug(f"[链接前置解析] 读取旧多平台磁盘 Cookies 失败: {exc}")
-        self._legacy_cookies_cache = cookies
-        return cookies
-
     def _build_effective_config(self) -> Any:
-        allow_fallback = bool(
-            self.settings.get_section_value("network", "fallback_legacy_cookies", False)
-        )
-        if not allow_fallback:
-            return self.runtime_config
-        return _EffectiveRuntimeConfigView(
-            self.runtime_config,
-            self._load_legacy_multi_parser_cookies(),
-            allow_fallback=True,
-        )
+        return self.runtime_config
 
     def invalidate_parsers(self) -> None:
         """配置发生热更新时重建解析器视图。"""
@@ -227,9 +195,6 @@ class MultiPlatformBridge:
         return list(parsers), eff_cfg
 
     def _get_lofter_parser(self) -> LofterParser:
-        allow_fallback = bool(
-            self.settings.get_section_value("network", "fallback_legacy_cookies", False)
-        )
         proxy_url = ""
         if self.settings.platform_proxy_enabled("lofter"):
             proxy_url = str(
@@ -238,7 +203,7 @@ class MultiPlatformBridge:
         return LofterParser(
             self.context,
             cookie_override=self.settings.get_cookie("lofter"),
-            fallback_legacy=allow_fallback,
+            fallback_legacy=False,
             proxy_url=proxy_url,
         )
 
@@ -253,13 +218,36 @@ class MultiPlatformBridge:
                 "network", "cookie_keepalive_browser_enable", True
             )
         )
+        auto_install = bool(
+            self.settings.get_section_value("network", "auto_install_browser", True)
+        )
         return Ao3Parser(
             self.context,
             cookie_override=self.settings.get_cookie("ao3"),
-            fallback_mirror_cookies=True,
             proxy_url=proxy_url,
             cookie_saver=lambda ck: self.settings.set_cookie_internal("ao3", ck),
             browser_recovery_enable=browser_recovery,
+            auto_install_browser=auto_install,
+        )
+
+    def _get_generic_web_parser(self) -> GenericWebParser:
+        proxy_url = ""
+        if self.settings.platform_proxy_enabled("generic_web"):
+            proxy_url = str(
+                self.settings.get_section_value("network", "proxy_url", "") or ""
+            ).strip()
+        browser_fallback = bool(
+            self.settings.get_section_value(
+                "network", "cookie_keepalive_browser_enable", True
+            )
+        )
+        auto_install = bool(
+            self.settings.get_section_value("network", "auto_install_browser", True)
+        )
+        return GenericWebParser(
+            proxy_url=proxy_url,
+            browser_fallback=browser_fallback,
+            auto_install_browser=auto_install,
         )
 
     def _get_music_parser(self) -> MusicParser:
@@ -286,6 +274,14 @@ class MultiPlatformBridge:
                 extra = "\n".join(u for u in music_card_urls if u not in combined)
                 if extra:
                     combined = f"{combined}\n{extra}".strip() if combined else extra
+                    parse_ctx_cls = self._mp_api["ParseContext"]
+                    ctx = parse_ctx_cls(
+                        text=combined,
+                        json_urls=list(getattr(ctx, "json_urls", []) or []),
+                        json_previews=list(getattr(ctx, "json_previews", []) or []),
+                        json_titles=list(getattr(ctx, "json_titles", []) or []),
+                        json_metadata=list(getattr(ctx, "json_metadata", []) or []),
+                    )
             return ctx, combined
         text_parts = [event.message_str or ""]
         for seg in event.get_messages() or []:
@@ -391,45 +387,88 @@ class MultiPlatformBridge:
 
         enable_lofter = self.settings.platform_enabled("lofter")
         enable_ao3 = self.settings.platform_enabled("ao3")
+        enable_generic_web = self.settings.platform_enabled("generic_web")
         enabled_music = {
             pkey for pkey in MUSIC_PLATFORM_KEYS if self.settings.platform_enabled(pkey)
         }
+
+        async def _try_match_platforms(
+            cur_ctx: Any | None, cur_text: str
+        ) -> tuple[str, Any, Any, Any] | None:
+            # 1. 检测 LOFTER
+            if enable_lofter:
+                lofter_url = LofterParser.find_url(cur_text)
+                if lofter_url:
+                    return ("lofter", lofter_url, cur_ctx, self.runtime_config)
+
+            # 2. 检测 AO3（含官方域名与自建镜像链接）
+            if enable_ao3:
+                ao3_hit = Ao3Parser.find_url(cur_text)
+                if ao3_hit:
+                    return ("ao3", ao3_hit, cur_ctx, self.runtime_config)
+
+            # 3. 检测音乐平台（网易云 / QQ音乐 / Apple Music / Spotify / 酷我 / 酷狗）
+            if enabled_music:
+                music_hit = MusicParser.find_url(
+                    cur_text, enabled_platforms=enabled_music
+                )
+                if music_hit:
+                    return ("music", music_hit, cur_ctx, self.runtime_config)
+
+            # 4. 检测本插件独立启用的内置多平台解析器
+            if cur_ctx is not None:
+                parsers, eff_cfg = self._get_enabled_multi_parsers()
+                for parser in parsers:
+                    try:
+                        if await parser.match(cur_ctx):
+                            return ("multi_parser", parser, cur_ctx, eff_cfg)
+                    except Exception as exc:
+                        logger.debug(
+                            f"[链接前置解析] 平台 {getattr(parser, 'name', '?')} 匹配检查异常: {exc}"
+                        )
+            return None
 
         for ctx, combined_text in candidates:
             if not combined_text:
                 continue
 
-            # 1. 检测 LOFTER
-            if enable_lofter:
-                lofter_url = LofterParser.find_url(combined_text)
-                if lofter_url:
-                    return ("lofter", lofter_url, ctx, self.runtime_config)
+            hit = await _try_match_platforms(ctx, combined_text)
+            if hit is not None:
+                return hit
 
-            # 2. 检测 AO3（含官方域名与自建镜像链接）
-            if enable_ao3:
-                ao3_hit = Ao3Parser.find_url(combined_text)
-                if ao3_hit:
-                    return ("ao3", ao3_hit, ctx, self.runtime_config)
+            # 5. 若首轮未命中，自动展开短链 / 跳转链后再尝试各专用平台（适配任意短链、第三方短链或跨平台跳转）
+            proxy_url = str(
+                self.settings.get_section_value("network", "proxy_url", "") or ""
+            ).strip()
+            expanded_urls = await expand_short_urls_in_text(
+                combined_text, proxy_url=proxy_url
+            )
+            effective_text = combined_text
+            effective_ctx = ctx
+            if expanded_urls:
+                effective_text = f"{combined_text}\n" + "\n".join(expanded_urls)
+                if ctx is not None and self._ensure_multi_parser_imports():
+                    parse_ctx_cls = self._mp_api["ParseContext"]
+                    effective_ctx = parse_ctx_cls(
+                        text=effective_text,
+                        json_urls=list(getattr(ctx, "json_urls", []) or []),
+                        json_previews=list(getattr(ctx, "json_previews", []) or []),
+                        json_titles=list(getattr(ctx, "json_titles", []) or []),
+                        json_metadata=list(getattr(ctx, "json_metadata", []) or []),
+                    )
+                hit = await _try_match_platforms(effective_ctx, effective_text)
+                if hit is not None:
+                    return hit
 
-            # 3. 检测音乐平台（网易云 / QQ音乐 / Apple Music / Spotify / 酷我 / 酷狗）
-            if enabled_music:
-                music_hit = MusicParser.find_url(
-                    combined_text, enabled_platforms=enabled_music
-                )
-                if music_hit:
-                    return ("music", music_hit, ctx, self.runtime_config)
-
-            # 4. 检测本插件独立启用的多平台解析器
-            if ctx is not None:
-                parsers, eff_cfg = self._get_enabled_multi_parsers()
-                for parser in parsers:
-                    try:
-                        if await parser.match(ctx):
-                            return ("multi_parser", parser, ctx, eff_cfg)
-                    except Exception as exc:
-                        logger.debug(
-                            f"[链接前置解析] 平台 {getattr(parser, 'name', '?')} 匹配检查异常: {exc}"
-                        )
+            # 6. 非已知平台链接：直接回退通用网页抓取（优先抓取展开后的落地地址）
+            if enable_generic_web:
+                target_web_url = (
+                    GenericWebParser.find_url("\n".join(expanded_urls))
+                    if expanded_urls
+                    else ""
+                ) or GenericWebParser.find_url(effective_text)
+                if target_web_url:
+                    return ("generic_web", target_web_url, effective_ctx, self.runtime_config)
         return None
 
     async def execute_parse(
@@ -465,6 +504,12 @@ class MultiPlatformBridge:
                 max_images=max_images,
                 inject_images=inject_images,
             )
+        if kind == "generic_web":
+            return await self._execute_generic_web(
+                target,
+                max_images=max_images,
+                inject_images=inject_images,
+            )
         return await self._execute_multi_parser(
             target,
             ctx,
@@ -473,6 +518,42 @@ class MultiPlatformBridge:
             inject_images=inject_images,
             include_video_cover_when_analyzed=include_video_cover_when_analyzed,
         )
+
+    async def _execute_generic_web(
+        self,
+        url: str,
+        *,
+        max_images: int,
+        inject_images: bool,
+    ) -> UnifiedParseOutput:
+        timeout = float(
+            self.settings.get_section_value("network", "request_timeout_seconds", 30)
+            or 30
+        )
+        parser = self._get_generic_web_parser()
+        res = await parser.parse(url, timeout=timeout)
+        out = UnifiedParseOutput(
+            platform="generic_web",
+            display_name=res.display_name or "网页内容",
+            title=res.title,
+            author=res.author,
+            text_lines=[res.text] if res.text else [],
+            error=res.error,
+        )
+        if res.error:
+            return out
+        proxy_url = (
+            str(self.settings.get_section_value("network", "proxy_url", "") or "").strip()
+            if self.settings.platform_proxy_enabled("generic_web")
+            else ""
+        )
+        if inject_images and max_images > 0 and res.images:
+            out.image_refs = await self._solidify_images(
+                res.images[:max_images],
+                headers={"Referer": res.final_url or url},
+                proxy=proxy_url or None,
+            )
+        return out
 
     async def _execute_lofter(
         self,

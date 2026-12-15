@@ -31,10 +31,10 @@ class LofterParseResult:
 
 
 class LofterParser:
-    """LOFTER 帖子抓取与解析器，支持留空自动回退读取旧 lofter 插件 Cookie。"""
+    """LOFTER 帖子独立抓取与解析器（支持标准博文链接与 /lpost/ 分享短链）。"""
 
     URL_PATTERN = re.compile(
-        r"(?:https?://)?([a-zA-Z0-9_-]+\.lofter\.com/post/[a-zA-Z0-9_-]+)",
+        r"(?:https?://)?((?:[a-zA-Z0-9_-]+\.lofter\.com/post/[a-zA-Z0-9_-]+|(?:www\.)?lofter\.com/lpost/[a-zA-Z0-9_-]+))",
         re.IGNORECASE,
     )
 
@@ -54,36 +54,7 @@ class LofterParser:
     def _resolve_cookie(self) -> str:
         from .cookie_manager import normalize_cookie_input
 
-        raw = ""
-        if self.cookie_override:
-            raw = self.cookie_override
-        elif self.fallback_legacy:
-            # 1. 尝试从已加载的 astrbot_plugin_lofter_parser 读取
-            try:
-                star_meta = self.context.get_registered_star("astrbot_plugin_lofter_parser")
-                if star_meta and getattr(star_meta, "star_cls", None) is not None:
-                    cookie = getattr(star_meta.star_cls, "lofter_cookie", "")
-                    if cookie:
-                        raw = str(cookie).strip()
-            except Exception:
-                pass
-
-            # 2. 回退读取磁盘配置
-            if not raw:
-                candidate_paths = [
-                    Path(get_astrbot_data_path()) / "config" / "astrbot_plugin_lofter_parser_config.json",
-                    Path(__file__).resolve().parents[2] / "config" / "astrbot_plugin_lofter_parser_config.json",
-                ]
-                for cfg_path in candidate_paths:
-                    try:
-                        if cfg_path.is_file():
-                            file_raw = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
-                            if isinstance(file_raw, dict) and file_raw.get("lofter_cookie"):
-                                raw = str(file_raw["lofter_cookie"]).strip()
-                                break
-                    except Exception as exc:
-                        logger.debug(f"[链接前置解析] 读取旧 LOFTER Cookie 失败: {exc}")
-
+        raw = self.cookie_override
         if not raw:
             return ""
         try:

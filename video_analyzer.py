@@ -16,7 +16,7 @@ from astrbot.core.utils.astrbot_path import get_astrbot_data_path
 
 
 class VideoAnalyzer:
-    """视频下载与 Gemini 视频理解器，支持留空自动回退读取 qq_tools 配置。"""
+    """独立视频下载与 Gemini 视频理解器。"""
 
     DEFAULT_API_URL = "https://generativelanguage.googleapis.com"
     DEFAULT_MODEL_ID = "gemini-2.5-flash"
@@ -29,63 +29,20 @@ class VideoAnalyzer:
         self.context = context
         self.video_config = video_config or {}
 
-    def _load_qq_tools_video_config(self) -> dict[str, Any]:
-        # 1. 优先读取内存中已加载的 astrbot_plugin_qq_tools 实例配置
-        try:
-            star_meta = self.context.get_registered_star("astrbot_plugin_qq_tools")
-            if star_meta and getattr(star_meta, "star_cls", None) is not None:
-                star_cfg = getattr(star_meta.star_cls, "config", None)
-                if isinstance(star_cfg, dict):
-                    gcfg = star_cfg.get("gemini_video_config")
-                    if isinstance(gcfg, dict):
-                        return dict(gcfg)
-        except Exception as exc:
-            logger.debug(f"[链接前置解析] 从运行中 qq_tools 读取视频配置失败: {exc}")
-
-        # 2. 回退读取磁盘配置文件（同时兼容相对路径与插件自身位置推算的 data 目录）
-        candidate_paths = [
-            Path(get_astrbot_data_path()) / "config" / "astrbot_plugin_qq_tools_config.json",
-            Path(__file__).resolve().parents[2] / "config" / "astrbot_plugin_qq_tools_config.json",
-        ]
-        for cfg_path in candidate_paths:
-            try:
-                if cfg_path.is_file():
-                    raw = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
-                    if isinstance(raw, dict) and isinstance(
-                        raw.get("gemini_video_config"), dict
-                    ):
-                        return dict(raw["gemini_video_config"])
-            except Exception as exc:
-                logger.debug(f"[链接前置解析] 从磁盘读取 qq_tools 配置失败: {exc}")
-        return {}
-
     def resolve_runtime_config(self) -> dict[str, Any]:
         own = self.video_config or {}
-        fallback = self._load_qq_tools_video_config()
 
-        def pick_str(key: str, default: str = "", fallback_key: str | None = None) -> str:
+        def pick_str(key: str, default: str = "") -> str:
             val = str(own.get(key, "") or "").strip()
-            if val:
-                return val
-            fb = str(fallback.get(fallback_key or key, "") or "").strip()
-            return fb or default
+            return val or default
 
-        def pick_num(
-            key: str, default: float, fallback_key: str | None = None
-        ) -> float:
+        def pick_num(key: str, default: float) -> float:
             raw_own = own.get(key, 0)
             try:
                 num_own = float(raw_own or 0)
             except (TypeError, ValueError):
                 num_own = 0.0
-            if num_own > 0:
-                return num_own
-            raw_fb = fallback.get(fallback_key or key, 0)
-            try:
-                num_fb = float(raw_fb or 0)
-            except (TypeError, ValueError):
-                num_fb = 0.0
-            return num_fb if num_fb > 0 else default
+            return num_own if num_own > 0 else default
 
         api_url = pick_str("api_url", self.DEFAULT_API_URL).rstrip("/")
         api_key = pick_str("api_key", "")
@@ -93,8 +50,8 @@ class VideoAnalyzer:
         upload_mode = pick_str("upload_mode", "file_api")
         if upload_mode not in ("file_api", "inline_base64"):
             upload_mode = "file_api"
-        size_limit_mb = pick_num("size_limit_mb", 50.0, fallback_key="size_limit")
-        timeout = int(pick_num("timeout", 120, fallback_key="timeout"))
+        size_limit_mb = pick_num("size_limit_mb", 50.0)
+        timeout = int(pick_num("timeout", 120))
         prompt = pick_str("prompt", self.DEFAULT_PROMPT)
         return {
             "enable": bool(own.get("enable", True)),
@@ -179,7 +136,7 @@ class VideoAnalyzer:
         if not cfg["enable"]:
             return None, "视频理解已在配置中关闭"
         if not cfg["api_key"]:
-            return None, "未配置视频理解 API Key（本插件与 qq_tools 均未找到）"
+            return None, "未配置视频理解 API Key，请在插件设置面板的「视频理解」中填写"
         if not video_url or not video_url.startswith(("http://", "https://")):
             return None, "无有效视频直链"
 

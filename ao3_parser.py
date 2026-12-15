@@ -51,7 +51,7 @@ class Ao3Parser:
     特性：
     1. 支持官方域名（archiveofourown.org / ao3.org / archiveofourown.gay）及用户自建 AO3 镜像链接（含 /works/<id>、/chapters/<id>、/series/<id>）。
     2. 自动附加 view_adult=true 与 accepted_tos=20180523 Cookie 跳过成人内容警告与条款弹窗。
-    3. 优先使用本插件配置的 AO3 Cookies（支持 JSON 与标准字符串）；留空时可自动复用同机 astrbot_plugin_ao3_mirror 已登录的持久 Cookie 池（与镜像代理/UA 保持一致）。
+    3. 优先使用本插件独立配置的 AO3 Cookies（支持 JSON 与标准字符串）；遇到 Cloudflare 拦截时可自动使用无头浏览器过检并回写最新 Cookie。
     """
 
     URL_PATTERN = re.compile(
@@ -73,17 +73,17 @@ class Ao3Parser:
         context: Any,
         cookie_override: str = "",
         *,
-        fallback_mirror_cookies: bool = True,
         proxy_url: str = "",
         cookie_saver: Callable[[str], Awaitable[None]] | None = None,
         browser_recovery_enable: bool = True,
+        auto_install_browser: bool = True,
     ):
         self.context = context
         self.cookie_override = (cookie_override or "").strip()
-        self.fallback_mirror_cookies = bool(fallback_mirror_cookies)
         self.proxy_url = (proxy_url or "").strip()
         self.cookie_saver = cookie_saver
         self.browser_recovery_enable = bool(browser_recovery_enable)
+        self.auto_install_browser = bool(auto_install_browser)
 
     @classmethod
     def _clean_matched_url(cls, raw_url: str) -> str:
@@ -139,75 +139,12 @@ class Ao3Parser:
             return canonical, parse_type
         return None
 
-    def _read_ao3_mirror_fallback(self) -> tuple[str, str, str]:
-        """从本机 astrbot_plugin_ao3_mirror 读取已登录的 Cookie 池、UA 与代理（只读兜底）。"""
-        cookie_pairs: dict[str, str] = {}
-        user_agent = ""
-        mirror_proxy = ""
-
-        # 1. 尝试从已加载的 AO3MirrorPlugin 读取实时内存状态
-        try:
-            star_meta = self.context.get_registered_star("astrbot_plugin_ao3_mirror")
-            star_obj = getattr(star_meta, "star_cls", None) if star_meta else None
-            if star_obj is not None:
-                cdict = getattr(star_obj, "cookie_dict", None)
-                if isinstance(cdict, dict):
-                    for k, v in cdict.items():
-                        if k and v is not None:
-                            cookie_pairs[str(k).strip()] = str(v).strip()
-                cfg = getattr(star_obj, "config", None)
-                if isinstance(cfg, dict):
-                    user_agent = str(cfg.get("custom_user_agent", "") or "").strip()
-                    mirror_proxy = str(cfg.get("upstream_proxy", "") or "").strip()
-        except Exception:
-            pass
-
-        # 2. 回退读取持久化文件 session_cookies.json / local_override.json
-        data_root = Path(get_astrbot_data_path()) / "plugin_data" / "astrbot_plugin_ao3_mirror"
-        if not cookie_pairs:
-            cookie_file = data_root / "session_cookies.json"
-            if cookie_file.is_file():
-                try:
-                    raw = json.loads(cookie_file.read_text(encoding="utf-8"))
-                    if isinstance(raw, dict):
-                        for k, v in raw.items():
-                            if k and v is not None:
-                                cookie_pairs[str(k).strip()] = str(v).strip()
-                except Exception as exc:
-                    logger.debug(f"[链接前置解析] 读取 AO3 镜像会话 Cookie 失败: {exc}")
-
-        if not user_agent or not mirror_proxy:
-            override_file = data_root / "local_override.json"
-            if override_file.is_file():
-                try:
-                    raw = json.loads(override_file.read_text(encoding="utf-8"))
-                    if isinstance(raw, dict):
-                        if not user_agent:
-                            user_agent = str(raw.get("custom_user_agent", "") or "").strip()
-                        if not mirror_proxy:
-                            mirror_proxy = str(raw.get("upstream_proxy", "") or "").strip()
-                except Exception:
-                    pass
-
-        cookie_header = "; ".join(f"{k}={v}" for k, v in cookie_pairs.items() if k and v)
-        return cookie_header, user_agent, mirror_proxy
-
     def _resolve_request_auth(self) -> tuple[str, str, str, bool]:
-        """合并 Cookie（自动注入 view_adult/accepted_tos）、UA、代理及是否使用了本插件独立 Cookie。"""
+        """合并本插件独立 AO3 Cookie（自动注入 view_adult/accepted_tos）、UA 与代理。"""
         from .cookie_manager import merge_cookie_updates, normalize_cookie_input
 
-        raw_cookie = ""
-        user_agent = ""
-        mirror_proxy = ""
-        using_own_cookie = False
-
-        if self.cookie_override:
-            raw_cookie = self.cookie_override
-            using_own_cookie = True
-            if self.fallback_mirror_cookies:
-                _, user_agent, mirror_proxy = self._read_ao3_mirror_fallback()
-        elif self.fallback_mirror_cookies:
-            raw_cookie, user_agent, mirror_proxy = self._read_ao3_mirror_fallback()
+        raw_cookie = self.cookie_override
+        using_own_cookie = bool(raw_cookie)
 
         normalized = ""
         if raw_cookie:
@@ -223,12 +160,11 @@ class Ao3Parser:
                 "accepted_tos": "20180523",
             },
         )
-        effective_ua = user_agent or (
+        effective_ua = (
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36"
         )
-        effective_proxy = self.proxy_url or mirror_proxy
-        return cookie_header, effective_ua, effective_proxy, using_own_cookie
+        return cookie_header, effective_ua, self.proxy_url, using_own_cookie
 
     @staticmethod
     def _build_browser_headers(ua: str, cookie_header: str) -> dict[str, str]:
@@ -318,28 +254,11 @@ class Ao3Parser:
         merged, changed = merge_cookie_updates(current_cookie, updates)
         if not changed:
             return merged
-        if using_own_cookie and self.cookie_saver is not None:
+        if self.cookie_saver is not None:
             try:
                 await self.cookie_saver(merged)
             except Exception as exc:
                 logger.debug(f"[链接前置解析] 回写 AO3 会话 Cookie 失败: {exc}")
-        elif not using_own_cookie:
-            try:
-                star_meta = self.context.get_registered_star("astrbot_plugin_ao3_mirror")
-                star_obj = getattr(star_meta, "star_cls", None) if star_meta else None
-                cdict = getattr(star_obj, "cookie_dict", None) if star_obj is not None else None
-                if isinstance(cdict, dict):
-                    dirty = False
-                    for k, v in updates.items():
-                        if k and v and cdict.get(k) != v:
-                            cdict[k] = v
-                            dirty = True
-                    if dirty:
-                        save_fn = getattr(star_obj, "_save_persisted_cookies", None)
-                        if callable(save_fn):
-                            save_fn()
-            except Exception as exc:
-                logger.debug(f"[链接前置解析] 同步 AO3 镜像会话 Cookie 失败: {exc}")
         return merged
 
     async def _browser_fetch_or_refresh(
@@ -352,7 +271,7 @@ class Ao3Parser:
         timeout: float,
         using_own_cookie: bool,
     ) -> tuple[bool, str, str, str]:
-        """当遇到 Cloudflare 或 AO3 防机器人拦截时，优先尝试复用 AO3 镜像恢复，或用 Playwright 无头浏览器过检并直取页面/刷新 Cookie。
+        """当遇到 Cloudflare 或 AO3 防机器人拦截时，使用无头浏览器过检并直取页面/刷新 Cookie。
 
         返回: (recovered, new_cookie_header, final_url, html_body)
         """
@@ -361,36 +280,22 @@ class Ao3Parser:
 
         async with self._BOT_BLOCK_LOCK:
             now = time.monotonic()
-            # 1. 若正在复用 AO3 镜像会话且镜像提供恢复能力，优先触发镜像的浏览器刷新
-            if not using_own_cookie and now - self._LAST_BOT_BLOCK_REFRESH_TS >= 15.0:
-                try:
-                    star_meta = self.context.get_registered_star("astrbot_plugin_ao3_mirror")
-                    star_obj = getattr(star_meta, "star_cls", None) if star_meta else None
-                    recover_fn = getattr(star_obj, "_recover_from_bot_block", None)
-                    if callable(recover_fn):
-                        ok = await recover_fn()
-                        if ok:
-                            self._LAST_BOT_BLOCK_REFRESH_TS = time.monotonic()
-                            refreshed_cookie, _, _, _ = self._resolve_request_auth()
-                            if refreshed_cookie:
-                                logger.info("[链接前置解析] 已借用 AO3 镜像无头浏览器刷新会话 Cookie")
-                                return True, refreshed_cookie, target_url, ""
-                except Exception as exc:
-                    logger.debug(f"[链接前置解析] 借用 AO3 镜像恢复会话失败: {exc}")
-
-            # 2. 直接使用本机 Playwright 无头浏览器访问目标链接，既可直出正文又能吸收最新 Cookie/cf_clearance
             if now - self._LAST_BOT_BLOCK_REFRESH_TS < 15.0:
                 return False, cookie_header, target_url, ""
             self._LAST_BOT_BLOCK_REFRESH_TS = now
+
+            from .browser_manager import ensure_headless_browser
+
+            ready, launch_kwargs = await ensure_headless_browser(
+                auto_install=self.auto_install_browser
+            )
+            if not ready:
+                return False, cookie_header, target_url, ""
 
             try:
                 from playwright.async_api import async_playwright
             except Exception:
                 return False, cookie_header, target_url, ""
-
-            browsers_dir = "/AstrBot/data/plugin_data/astrbot_plugin_browser/browsers"
-            if os.path.isdir(browsers_dir) and not os.environ.get("PLAYWRIGHT_BROWSERS_PATH"):
-                os.environ["PLAYWRIGHT_BROWSERS_PATH"] = browsers_dir
 
             from .cookie_manager import parse_cookie_pairs
 
@@ -417,15 +322,7 @@ class Ao3Parser:
             updates: dict[str, str] = {}
             try:
                 async with async_playwright() as p:
-                    browser = await p.chromium.launch(
-                        headless=True,
-                        args=[
-                            "--no-sandbox",
-                            "--disable-setuid-sandbox",
-                            "--disable-dev-shm-usage",
-                            "--disable-blink-features=AutomationControlled",
-                        ],
-                    )
+                    browser = await p.chromium.launch(**launch_kwargs)
                     try:
                         context = await browser.new_context(**context_kwargs)
                         if pw_cookies:

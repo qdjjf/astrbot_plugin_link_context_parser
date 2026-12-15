@@ -205,13 +205,37 @@
         "hint": "解析酷狗音乐单曲分享链接。",
         "type": "bool",
         "default": true
+      },
+      "jd": {
+        "description": "京东",
+        "hint": "解析京东商品长短链接。",
+        "type": "bool",
+        "default": true
+      },
+      "taobao": {
+        "description": "淘宝/天猫",
+        "hint": "解析淘宝与天猫商品分享链接。",
+        "type": "bool",
+        "default": true
+      },
+      "pinduoduo": {
+        "description": "拼多多",
+        "hint": "解析拼多多商品分享链接。",
+        "type": "bool",
+        "default": true
+      },
+      "generic_web": {
+        "description": "通用网页兜底",
+        "hint": "当链接不属于以上平台时，自动抓取该网页的标题、正文与配图。",
+        "type": "bool",
+        "default": true
       }
     }
   },
   "cookies": {
     "description": "平台 Cookies 配置",
     "type": "object",
-    "hint": "独立配置各平台 Cookies（也可在插件 WebUI 设置面板中直接扫码登录保存）。若留空且开启“空项回退”，可临时兼容旧插件已填凭据。",
+    "hint": "独立配置各平台 Cookies（支持标准 Header 字符串或浏览器导出 JSON，也可在插件 WebUI 设置面板中直接扫码登录保存）。",
     "obvious_hint": true,
     "items": {
       "bilibili_cookies": {
@@ -272,19 +296,37 @@
         "description": "AO3 Cookies",
         "type": "text",
         "default": "",
-        "hint": "选填，用于访问 AO3 蓝锁（仅登录可见）作品与防校验；留空时会自动尝试复用本机 AO3 镜像插件的已登录 Cookie 池。"
+        "hint": "选填，用于访问 AO3 蓝锁（仅登录可见）作品与防校验。"
       },
       "netease_music_cookies": {
         "description": "网易云音乐 Cookies",
         "type": "text",
         "default": "",
-        "hint": "选填，用于获取网易云 VIP/受限歌曲信息或歌单详情；留空时自动尝试读取 ncm_get 旧配置（开启回退时）或匿名抓取。"
+        "hint": "选填，用于获取网易云 VIP/受限歌曲信息或歌单详情。"
       },
       "qq_music_cookies": {
         "description": "QQ音乐 Cookies",
         "type": "text",
         "default": "",
         "hint": "选填，用于获取 QQ 音乐完整歌词与歌单信息。"
+      },
+      "jd_cookies": {
+        "description": "京东 Cookies",
+        "type": "text",
+        "default": "",
+        "hint": "选填，用于京东商品详情页反爬校验时使用。"
+      },
+      "taobao_cookies": {
+        "description": "淘宝/天猫 Cookies",
+        "type": "text",
+        "default": "",
+        "hint": "选填，用于淘宝/天猫商品详情页接口请求。"
+      },
+      "pinduoduo_cookies": {
+        "description": "拼多多 Cookies",
+        "type": "text",
+        "default": "",
+        "hint": "选填，用于拼多多商品详情页接口请求。"
       }
     }
   },
@@ -325,12 +367,6 @@
         "default": "",
         "hint": "选填，支持 HTTP/HTTPS 代理地址，供已开启平台代理的站点使用。"
       },
-      "fallback_legacy_cookies": {
-        "description": "空 Cookie 时自动回退旧插件配置",
-        "type": "bool",
-        "default": false,
-        "hint": "默认关闭（完全使用本插件独立填写的 Cookies）；开启后仅在某平台 Cookie 为空时尝试回退读取旧插件磁盘配置。"
-      },
       "cookie_keepalive_enable": {
         "description": "启用 Cookie 定时访问保活",
         "type": "bool",
@@ -344,10 +380,16 @@
         "hint": "每隔多少小时巡检保活一次（范围 0.5～168 小时，默认 6 小时）。"
       },
       "cookie_keepalive_browser_enable": {
-        "description": "保活时使用无头浏览器刷新 Cookie",
+        "description": "启用无头浏览器（Cookie 保活 / 反爬 / 动态网页回退）",
         "type": "bool",
         "default": true,
-        "hint": "开启后使用本机 Playwright 无头浏览器携带现有 Cookie 打开平台页面，自动获取前端刷新后的最新 Cookie 并回写；不可用时自动回退 HTTP 保活。"
+        "hint": "开启后优先复用本机已有的 Chrome/Chromium/Playwright 无头浏览器辅助保活、过反爬和抓取动态网页。"
+      },
+      "auto_install_browser": {
+        "description": "未检测到无头浏览器时自动安装 Chromium",
+        "type": "bool",
+        "default": true,
+        "hint": "开启后，若设备未检测到可用无头浏览器，将自动调用 playwright install chromium 安装到插件数据目录。"
       }
     }
   },
@@ -376,13 +418,17 @@
       "apple_music": { "description": "Apple Music", "type": "bool", "default": false },
       "spotify": { "description": "Spotify", "type": "bool", "default": false },
       "kuwo_music": { "description": "酷我音乐", "type": "bool", "default": false },
-      "kugou_music": { "description": "酷狗音乐", "type": "bool", "default": false }
+      "kugou_music": { "description": "酷狗音乐", "type": "bool", "default": false },
+      "jd": { "description": "京东", "type": "bool", "default": false },
+      "taobao": { "description": "淘宝/天猫", "type": "bool", "default": false },
+      "pinduoduo": { "description": "拼多多", "type": "bool", "default": false },
+      "generic_web": { "description": "通用网页兜底", "type": "bool", "default": false }
     }
   },
   "video_analysis": {
-    "description": "视频理解配置（留空自动复用 qq_tools）",
+    "description": "视频理解配置",
     "type": "object",
-    "hint": "用于看懂解析出的视频内容。api_url、api_key、model_id 等字段留空时，自动回退读取 astrbot_plugin_qq_tools 的 gemini_video_config。",
+    "hint": "用于看懂解析出的视频内容，请填写兼容 Gemini 格式的 API 地址与 Key。",
     "obvious_hint": true,
     "items": {
       "enable": {
@@ -392,48 +438,48 @@
         "hint": "当解析到视频链接时，自动下载并交由 Gemini 接口分析视频画面与声音内容。"
       },
       "api_url": {
-        "description": "Gemini API 地址（留空自动复用 qq_tools）",
+        "description": "Gemini API 地址",
         "type": "string",
-        "default": "",
-        "hint": "如 https://generativelanguage.googleapis.com 或自定义中转地址。留空则读取 qq_tools 配置。"
+        "default": "https://generativelanguage.googleapis.com",
+        "hint": "如 https://generativelanguage.googleapis.com 或自定义中转地址。"
       },
       "api_key": {
-        "description": "Gemini API Key（留空自动复用 qq_tools）",
+        "description": "Gemini API Key",
         "type": "string",
         "default": "",
-        "hint": "留空则自动读取 astrbot_plugin_qq_tools 中的 gemini_video_config.api_key。"
+        "hint": "用于调用 Gemini 视频理解接口的 API Key。"
       },
       "model_id": {
-        "description": "视频分析模型 ID（留空自动复用 qq_tools）",
+        "description": "视频分析模型 ID",
         "type": "string",
-        "default": "",
-        "hint": "留空则自动读取 qq_tools 的 model_id。"
+        "default": "gemini-2.5-flash",
+        "hint": "如 gemini-2.5-flash。"
       },
       "upload_mode": {
-        "description": "视频上传方式（留空自动复用 qq_tools）",
+        "description": "视频上传方式",
         "type": "string",
-        "options": ["", "file_api", "inline_base64"],
-        "labels": ["自动跟随 qq_tools", "File API（推荐）", "Inline Base64"],
-        "default": "",
-        "hint": "留空则跟随 qq_tools 的 upload_mode 设置。"
+        "options": ["file_api", "inline_base64"],
+        "labels": ["File API（推荐）", "Inline Base64"],
+        "default": "file_api",
+        "hint": "若中转站不支持 File API，会自动回退 Inline Base64。"
       },
       "size_limit_mb": {
-        "description": "视频下载体积上限 MB（0 表示跟随 qq_tools）",
+        "description": "视频下载体积上限（MB）",
         "type": "float",
-        "default": 0,
-        "hint": "填 0 自动跟随 qq_tools 的 size_limit；大于 0 则覆盖上限。"
+        "default": 50,
+        "hint": "超过该大小的视频将跳过下载理解。"
       },
       "timeout": {
-        "description": "视频上传与理解超时秒数（0 表示跟随 qq_tools）",
+        "description": "视频上传与理解超时秒数",
         "type": "int",
-        "default": 0,
-        "hint": "填 0 自动跟随 qq_tools 的 timeout；大于 0 则覆盖超时。"
+        "default": 120,
+        "hint": "单次视频下载与理解接口调用超时秒数。"
       },
       "prompt": {
-        "description": "视频分析提示词（留空自动复用 qq_tools）",
+        "description": "视频分析提示词",
         "type": "text",
         "default": "",
-        "hint": "留空则使用 qq_tools 的 prompt（若那边也为空，则使用默认详细描述提示词）。"
+        "hint": "留空使用内置默认提示词。"
       }
     }
   }
