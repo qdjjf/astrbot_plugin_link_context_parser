@@ -7,7 +7,7 @@ const PANEL_META = {
   },
   video: {
     title: "Gemini 视频理解",
-    desc: "留空字段自动回退读取 astrbot_plugin_qq_tools 的 gemini_video_config；提示词可用 Shift + Enter 换行。",
+    desc: "配置用于解析视频画面的 Gemini 接口地址、API Key 与模型；提示词可用 Shift + Enter 换行。",
   },
   network: {
     title: "网络与平台代理",
