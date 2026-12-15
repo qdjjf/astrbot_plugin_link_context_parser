@@ -78,25 +78,33 @@ def _candidate_playwright_browser_dirs() -> list[Path]:
     dirs.append(Path("/root/.cache/ms-playwright"))
     dirs.append(Path("/ms-playwright"))
 
-    # 3. 同机 AstrBot 其他目录可能已下载的 Playwright 浏览器缓存（仅只读发现，不强依赖）
-    data_root = Path(get_astrbot_data_path()) / "plugin_data"
-    if data_root.is_dir():
-        try:
-            for child in data_root.iterdir():
-                bdir = child / "browsers"
-                if bdir.is_dir():
-                    dirs.append(bdir)
-        except OSError:
-            pass
+    # 3. 同机 AstrBot 数据目录可能已下载的 Playwright 浏览器缓存（仅只读发现，不强依赖）
+    data_roots = [
+        Path(get_astrbot_data_path()) / "plugin_data",
+        Path(__file__).resolve().parents[2] / "plugin_data",
+    ]
+    for data_root in data_roots:
+        if data_root.is_dir():
+            try:
+                for child in data_root.iterdir():
+                    bdir = child / "browsers"
+                    if bdir.is_dir():
+                        dirs.append(bdir)
+            except OSError:
+                pass
 
     # 去重保序
     dedup: list[Path] = []
     seen: set[str] = set()
     for p in dirs:
-        key = str(p)
+        try:
+            resolved = p.resolve()
+        except OSError:
+            resolved = p
+        key = str(resolved)
         if key not in seen:
             seen.add(key)
-            dedup.append(p)
+            dedup.append(resolved)
     return dedup
 
 
@@ -109,9 +117,12 @@ def _find_chromium_in_pw_dir(base_dir: Path) -> str | None:
         "chromium-*/chrome-linux64/chrome",
         "chromium_headless_shell-*/chrome-linux/headless_shell",
         "chromium_headless_shell-*/chrome-linux64/headless_shell",
+        "chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell",
+        "chromium_headless_shell-*/chrome-headless-shell-linux/chrome-headless-shell",
         "chromium-*/chrome-mac*/Chromium.app/Contents/MacOS/Chromium",
         "chromium-*/chrome-win*/chrome.exe",
         "chromium_headless_shell-*/chrome-win*/headless_shell.exe",
+        "chromium_headless_shell-*/chrome-headless-shell-win*/chrome-headless-shell.exe",
     )
     for pattern in patterns:
         try:
