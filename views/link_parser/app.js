@@ -1,0 +1,137 @@
+import { element } from "./shared/controls.js";
+import { hydrateIcons } from "./shared/icons.js";
+import { createPlatformPanel } from "./features/platforms/panel.js";
+import { createSettingsPanels } from "./features/settings/panels.js";
+
+const bridge = window.AstrBotPluginPage;
+const state = { snapshot: null, selected: "", busy: false, reloadRequired: false };
+const status = document.querySelector("#status");
+const retry = document.querySelector("#retry");
+const tabs = [...document.querySelectorAll('[role="tab"]:not(:disabled)')];
+
+const renderPlatforms = createPlatformPanel(state, submit, bridge, refreshSettings);
+const renderSettings = createSettingsPanels(state, submit);
+
+function setStatus(message, error = false) {
+  status.textContent = message;
+  status.dataset.error = String(error);
+}
+
+function applySnapshot(snapshot) {
+  if (!Array.isArray(snapshot?.platforms)) throw new Error("设置响应格式无效");
+  state.snapshot = snapshot;
+  if (!snapshot.platforms.some((item) => item.key === state.selected)) {
+    state.selected = snapshot.platforms[0]?.key || "";
+  }
+  if (snapshot.scope) {
+    document.querySelector("#scope").textContent = snapshot.scope;
+  }
+}
+
+async function refreshSettings() {
+  const settings = await bridge.apiGet("settings");
+  applySnapshot(settings);
+}
+
+function activate(tab) {
+  for (const item of tabs) {
+    const selected = item === tab;
+    item.setAttribute("aria-selected", String(selected));
+    item.tabIndex = selected ? 0 : -1;
+    const panel = document.getElementById(item.getAttribute("aria-controls"));
+    if (panel) panel.hidden = !selected;
+  }
+}
+
+for (const [index, tab] of tabs.entries()) {
+  tab.addEventListener("click", () => activate(tab));
+  tab.addEventListener("keydown", (event) => {
+    const nextIndex = {
+      ArrowLeft: (index - 1 + tabs.length) % tabs.length,
+      ArrowRight: (index + 1) % tabs.length,
+      Home: 0,
+      End: tabs.length - 1,
+    }[event.key];
+    if (nextIndex === undefined) return;
+    event.preventDefault();
+    activate(tabs[nextIndex]);
+    tabs[nextIndex].focus();
+  });
+}
+
+function render() {
+  const activeId = document.activeElement?.id;
+  renderPlatforms();
+  renderSettings();
+  if (activeId) document.getElementById(activeId)?.focus({ preventScroll: true });
+}
+
+async function submit(change, onApplied, controlId) {
+  if (!state.snapshot || state.busy || state.reloadRequired) return;
+  const activeId = controlId || document.activeElement?.id;
+  state.busy = true;
+  document
+    .querySelectorAll(":is(#platform-panel, #basic-panel, #video-panel, #network-panel) :is(input, textarea, select, button)")
+    .forEach((control) => {
+      control.disabled = true;
+    });
+  setStatus("正在保存…");
+  try {
+    const settings = await bridge.apiPost("settings", {
+      revision: state.snapshot.revision,
+      ...change,
+    });
+    applySnapshot(settings);
+    onApplied?.();
+    setStatus("已即时生效");
+  } catch (err) {
+    await refreshAfterFailure(err?.message);
+  } finally {
+    state.busy = false;
+    render();
+    if (document.activeElement === document.body && activeId) {
+      document.getElementById(activeId)?.focus({ preventScroll: true });
+    }
+  }
+}
+
+async function refreshAfterFailure(msg) {
+  try {
+    applySnapshot(await bridge.apiGet("settings"));
+    setStatus(msg || "提交失败，已同步最新设置。", true);
+  } catch {
+    state.reloadRequired = true;
+    retry.hidden = false;
+    setStatus("无法连接设置服务，请重新读取。", true);
+  }
+}
+
+async function load() {
+  retry.hidden = true;
+  setStatus("正在读取…");
+  try {
+    if (!bridge) throw new Error("请从 AstrBot 插件管理打开此设置面板。");
+    await bridge.ready();
+    applySnapshot(await bridge.apiGet("settings"));
+    state.reloadRequired = false;
+    render();
+    setStatus("更改即时生效");
+  } catch (error) {
+    if (!state.snapshot) {
+      document
+        .querySelector("#detail")
+        .replaceChildren(element("p", { class: "description" }, error.message || "加载失败"));
+    }
+    setStatus("无法连接设置服务", true);
+    retry.hidden = false;
+  }
+}
+
+retry.addEventListener("click", load);
+hydrateIcons();
+bridge?.onContext?.((context) => {
+  if (typeof context?.isDark === "boolean") {
+    document.documentElement.dataset.theme = context.isDark ? "dark" : "light";
+  }
+});
+load();

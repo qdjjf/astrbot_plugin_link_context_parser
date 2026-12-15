@@ -1,0 +1,440 @@
+{
+  "basic": {
+    "description": "基础设置",
+    "type": "object",
+    "hint": "控制插件开关、群聊触发策略、同会话解析锁与结果注入格式。",
+    "obvious_hint": true,
+    "items": {
+      "enable": {
+        "description": "启用链接前置解析",
+        "type": "bool",
+        "default": true,
+        "hint": "关闭后插件不再拦截或解析链接。",
+        "obvious_hint": true
+      },
+      "private_chat_enable": {
+        "description": "私聊启用自动解析",
+        "type": "bool",
+        "default": true,
+        "hint": "私聊中收到链接或 QQ 卡片时自动前置解析，并与消息防抖动插件协同等待。"
+      },
+      "group_chat_enable": {
+        "description": "群聊仅触发回复时解析",
+        "type": "bool",
+        "default": true,
+        "hint": "群聊中仅当机器人被 @、被引用回复或命中唤醒词时才执行解析，普通群聊消息直接忽略。"
+      },
+      "parse_timeout_seconds": {
+        "description": "单条链接解析超时（秒）",
+        "type": "float",
+        "default": 90.0,
+        "hint": "含图文抓取与视频理解在内的单条链接总超时上限，避免异常卡死会话锁。"
+      },
+      "max_text_length": {
+        "description": "注入正文最大字数",
+        "type": "int",
+        "default": 3500,
+        "hint": "单条链接解析出的正文超过该字数时自动截断。"
+      },
+      "inject_images": {
+        "description": "将解析出的图片注入消息上下文",
+        "type": "bool",
+        "default": true,
+        "hint": "开启后将帖子配图（或视频封面）固化为图片组件注入事件，供后续多模态模型直接查看。"
+      },
+      "max_images": {
+        "description": "单条链接最多注入图片数",
+        "type": "int",
+        "default": 6,
+        "hint": "避免长图文一次性塞入过多图片撑爆上下文或超时。"
+      },
+      "include_video_cover_when_analyzed": {
+        "description": "视频理解成功后仍附带封面图",
+        "type": "bool",
+        "default": false,
+        "hint": "关闭时，视频成功生成文字描述后不再额外塞入视频封面图；若视频理解失败则自动回退附带封面图。"
+      },
+      "parse_reply_quote": {
+        "description": "解析被引用消息中的链接/卡片",
+        "type": "bool",
+        "default": true,
+        "hint": "当本条消息本身没有链接，但引用了一条包含链接或卡片的消息时，是否尝试解析被引用的链接。"
+      },
+      "session_hold_max_seconds": {
+        "description": "同会话等待锁上限（秒）",
+        "type": "float",
+        "default": 180.0,
+        "hint": "解析期间暂停消息防抖动并挂起同会话后续消息的最长等待时间，防止极端异常死锁。"
+      },
+      "inject_prefix": {
+        "description": "解析结果注入标签",
+        "type": "string",
+        "default": "[链接内容解析]",
+        "hint": "注入到消息上下文中的结构化区块标题。"
+      }
+    }
+  },
+  "platform_switches": {
+    "description": "启用平台",
+    "type": "object",
+    "hint": "独立控制每个内容平台是否开启前置解析，也可在插件 WebUI 设置面板中细调各平台的解析类型。",
+    "obvious_hint": true,
+    "items": {
+      "bilibili": {
+        "description": "B站",
+        "hint": "解析视频、动态、专栏、直播和会员购。",
+        "type": "bool",
+        "default": true
+      },
+      "douyin": {
+        "description": "抖音",
+        "hint": "解析视频、图文、直播、商品和汽水音乐。",
+        "type": "bool",
+        "default": true
+      },
+      "fanqie": {
+        "description": "番茄小说",
+        "hint": "解析小说书名、作者、简介和封面。",
+        "type": "bool",
+        "default": true
+      },
+      "redbook": {
+        "description": "小红书",
+        "hint": "解析视频和图文笔记。",
+        "type": "bool",
+        "default": true
+      },
+      "tieba": {
+        "description": "贴吧",
+        "hint": "解析帖子正文、图片和视频。",
+        "type": "bool",
+        "default": true
+      },
+      "weibo": {
+        "description": "微博",
+        "hint": "解析微博、长文章和视频。",
+        "type": "bool",
+        "default": true
+      },
+      "wechat": {
+        "description": "微信",
+        "hint": "解析公众号文章和视频号。",
+        "type": "bool",
+        "default": true
+      },
+      "xiaoheihe": {
+        "description": "小黑盒",
+        "hint": "解析社区帖子和游戏信息。",
+        "type": "bool",
+        "default": true
+      },
+      "zhihu": {
+        "description": "知乎",
+        "hint": "解析问题、回答、文章和想法。",
+        "type": "bool",
+        "default": true
+      },
+      "github": {
+        "description": "GitHub",
+        "hint": "解析公开仓库卡片。",
+        "type": "bool",
+        "default": true
+      },
+      "qqchannel": {
+        "description": "腾讯频道",
+        "hint": "解析 QQ 中的频道帖子正文、图片和视频。",
+        "type": "bool",
+        "default": true
+      },
+      "qzone": {
+        "description": "QQ空间",
+        "hint": "解析公开说说、图片和视频。",
+        "type": "bool",
+        "default": true
+      },
+      "pixiv": {
+        "description": "Pixiv",
+        "hint": "解析公开插画作品。",
+        "type": "bool",
+        "default": false
+      },
+      "lofter": {
+        "description": "LOFTER",
+        "hint": "解析 LOFTER 帖子正文、图片和视频。",
+        "type": "bool",
+        "default": true
+      },
+      "ao3": {
+        "description": "AO3",
+        "hint": "解析 AO3（含自建镜像）作品标题、作者、标签、简介、正文、插图与系列列表。",
+        "type": "bool",
+        "default": true
+      },
+      "netease_music": {
+        "description": "网易云音乐",
+        "hint": "解析网易云音乐单曲（含歌词与热评）、歌单、专辑及播客/电台节目。",
+        "type": "bool",
+        "default": true
+      },
+      "qq_music": {
+        "description": "QQ音乐",
+        "hint": "解析 QQ 音乐单曲（含歌词）、歌单、专辑链接与 QQ 音乐卡片。",
+        "type": "bool",
+        "default": true
+      },
+      "apple_music": {
+        "description": "Apple Music",
+        "hint": "解析 Apple Music 单曲、专辑信息与封面（并尝试匹配歌词）。",
+        "type": "bool",
+        "default": true
+      },
+      "spotify": {
+        "description": "Spotify",
+        "hint": "解析 Spotify 单曲、专辑、歌单链接与封面（并尝试匹配歌词）。",
+        "type": "bool",
+        "default": true
+      },
+      "kuwo_music": {
+        "description": "酷我音乐",
+        "hint": "解析酷我音乐单曲信息与歌词。",
+        "type": "bool",
+        "default": true
+      },
+      "kugou_music": {
+        "description": "酷狗音乐",
+        "hint": "解析酷狗音乐单曲分享链接。",
+        "type": "bool",
+        "default": true
+      }
+    }
+  },
+  "cookies": {
+    "description": "平台 Cookies 配置",
+    "type": "object",
+    "hint": "独立配置各平台 Cookies（也可在插件 WebUI 设置面板中直接扫码登录保存）。若留空且开启“空项回退”，可临时兼容旧插件已填凭据。",
+    "obvious_hint": true,
+    "items": {
+      "bilibili_cookies": {
+        "description": "B站 Cookies",
+        "type": "text",
+        "default": "",
+        "hint": "用于 B站视频、动态、专栏等内容解析，也可在设置面板扫码登录获取。"
+      },
+      "douyin_cookies": {
+        "description": "抖音 Cookies",
+        "type": "text",
+        "default": "",
+        "hint": "选填，用于抖音内容解析，也可在设置面板扫码登录获取。"
+      },
+      "redbook_cookies": {
+        "description": "小红书 Cookies",
+        "type": "text",
+        "default": "",
+        "hint": "选填，用于小红书内容解析，也可在设置面板扫码登录获取。"
+      },
+      "tieba_cookies": {
+        "description": "贴吧 Cookies",
+        "type": "text",
+        "default": "",
+        "hint": "用于贴吧内容解析，也可在设置面板扫码登录获取。"
+      },
+      "weibo_cookies": {
+        "description": "微博 Cookies",
+        "type": "text",
+        "default": "",
+        "hint": "选填，用于微博内容解析，也可在设置面板扫码登录获取。"
+      },
+      "wechat_yuanbao_cookies": {
+        "description": "腾讯元宝 Cookies",
+        "type": "text",
+        "default": "",
+        "hint": "解析微信视频号短链必填，用于腾讯元宝授权，也可在设置面板扫码登录获取。"
+      },
+      "xiaoheihe_cookies": {
+        "description": "小黑盒 Cookies",
+        "type": "text",
+        "default": "",
+        "hint": "选填，用于小黑盒内容解析，也可在设置面板扫码登录获取。"
+      },
+      "zhihu_cookies": {
+        "description": "知乎 Cookies",
+        "type": "text",
+        "default": "",
+        "hint": "选填，用于知乎内容解析，也可在设置面板扫码登录获取。"
+      },
+      "lofter_cookie": {
+        "description": "LOFTER Cookies",
+        "type": "text",
+        "default": "",
+        "hint": "用于 LOFTER 帖子内容抓取。"
+      },
+      "ao3_cookies": {
+        "description": "AO3 Cookies",
+        "type": "text",
+        "default": "",
+        "hint": "选填，用于访问 AO3 蓝锁（仅登录可见）作品与防校验；留空时会自动尝试复用本机 AO3 镜像插件的已登录 Cookie 池。"
+      },
+      "netease_music_cookies": {
+        "description": "网易云音乐 Cookies",
+        "type": "text",
+        "default": "",
+        "hint": "选填，用于获取网易云 VIP/受限歌曲信息或歌单详情；留空时自动尝试读取 ncm_get 旧配置（开启回退时）或匿名抓取。"
+      },
+      "qq_music_cookies": {
+        "description": "QQ音乐 Cookies",
+        "type": "text",
+        "default": "",
+        "hint": "选填，用于获取 QQ 音乐完整歌词与歌单信息。"
+      }
+    }
+  },
+  "network": {
+    "description": "网络、代理与平台参数",
+    "type": "object",
+    "hint": "独立管理请求超时、B站清晰度、GitHub Token 与各平台代理开关。",
+    "items": {
+      "request_timeout_seconds": {
+        "description": "单平台请求超时（秒）",
+        "type": "int",
+        "default": 30,
+        "hint": "解析接口请求超时时间，单位为秒。"
+      },
+      "image_download_concurrency": {
+        "description": "图片下载并发数",
+        "type": "int",
+        "default": 4,
+        "hint": "同时下载的图片数量，范围 1～16。"
+      },
+      "bilibili_video_quality": {
+        "description": "B站视频清晰度",
+        "type": "string",
+        "default": "16",
+        "options": ["16", "32", "64", "80", "112"],
+        "labels": ["360P", "480P", "720P", "1080P", "1080P 高码率"],
+        "hint": "用于视频理解下载的目标清晰度，受账号权限和视频可用档位限制。"
+      },
+      "github_token": {
+        "description": "GitHub Token",
+        "type": "text",
+        "default": "",
+        "hint": "选填，用于提高 GitHub 仓库页面请求的速率限制。"
+      },
+      "proxy_url": {
+        "description": "代理地址",
+        "type": "text",
+        "default": "",
+        "hint": "选填，支持 HTTP/HTTPS 代理地址，供已开启平台代理的站点使用。"
+      },
+      "fallback_legacy_cookies": {
+        "description": "空 Cookie 时自动回退旧插件配置",
+        "type": "bool",
+        "default": false,
+        "hint": "默认关闭（完全使用本插件独立填写的 Cookies）；开启后仅在某平台 Cookie 为空时尝试回退读取旧插件磁盘配置。"
+      },
+      "cookie_keepalive_enable": {
+        "description": "启用 Cookie 定时访问保活",
+        "type": "bool",
+        "default": true,
+        "hint": "定时携带已配置的 Cookies 访问对应平台并合并回写服务端新下发的 Cookie 字段，延长登录态有效期。"
+      },
+      "cookie_keepalive_hours": {
+        "description": "Cookie 保活巡检间隔（小时）",
+        "type": "float",
+        "default": 6.0,
+        "hint": "每隔多少小时巡检保活一次（范围 0.5～168 小时，默认 6 小时）。"
+      },
+      "cookie_keepalive_browser_enable": {
+        "description": "保活时使用无头浏览器刷新 Cookie",
+        "type": "bool",
+        "default": true,
+        "hint": "开启后使用本机 Playwright 无头浏览器携带现有 Cookie 打开平台页面，自动获取前端刷新后的最新 Cookie 并回写；不可用时自动回退 HTTP 保活。"
+      }
+    }
+  },
+  "proxy_switches": {
+    "description": "平台代理开关",
+    "type": "object",
+    "hint": "开启后，该平台的解析、登录和媒体请求使用上方填写的代理地址。",
+    "items": {
+      "bilibili": { "description": "B站", "type": "bool", "default": false },
+      "douyin": { "description": "抖音", "type": "bool", "default": false },
+      "fanqie": { "description": "番茄小说", "type": "bool", "default": false },
+      "redbook": { "description": "小红书", "type": "bool", "default": false },
+      "tieba": { "description": "贴吧", "type": "bool", "default": false },
+      "weibo": { "description": "微博", "type": "bool", "default": false },
+      "wechat": { "description": "微信", "type": "bool", "default": false },
+      "xiaoheihe": { "description": "小黑盒", "type": "bool", "default": false },
+      "zhihu": { "description": "知乎", "type": "bool", "default": false },
+      "github": { "description": "GitHub", "type": "bool", "default": false },
+      "qqchannel": { "description": "腾讯频道", "type": "bool", "default": false },
+      "qzone": { "description": "QQ空间", "type": "bool", "default": false },
+      "pixiv": { "description": "Pixiv", "type": "bool", "default": false },
+      "lofter": { "description": "LOFTER", "type": "bool", "default": false },
+      "ao3": { "description": "AO3", "type": "bool", "default": false },
+      "netease_music": { "description": "网易云音乐", "type": "bool", "default": false },
+      "qq_music": { "description": "QQ音乐", "type": "bool", "default": false },
+      "apple_music": { "description": "Apple Music", "type": "bool", "default": false },
+      "spotify": { "description": "Spotify", "type": "bool", "default": false },
+      "kuwo_music": { "description": "酷我音乐", "type": "bool", "default": false },
+      "kugou_music": { "description": "酷狗音乐", "type": "bool", "default": false }
+    }
+  },
+  "video_analysis": {
+    "description": "视频理解配置（留空自动复用 qq_tools）",
+    "type": "object",
+    "hint": "用于看懂解析出的视频内容。api_url、api_key、model_id 等字段留空时，自动回退读取 astrbot_plugin_qq_tools 的 gemini_video_config。",
+    "obvious_hint": true,
+    "items": {
+      "enable": {
+        "description": "启用视频内容理解",
+        "type": "bool",
+        "default": true,
+        "hint": "当解析到视频链接时，自动下载并交由 Gemini 接口分析视频画面与声音内容。"
+      },
+      "api_url": {
+        "description": "Gemini API 地址（留空自动复用 qq_tools）",
+        "type": "string",
+        "default": "",
+        "hint": "如 https://generativelanguage.googleapis.com 或自定义中转地址。留空则读取 qq_tools 配置。"
+      },
+      "api_key": {
+        "description": "Gemini API Key（留空自动复用 qq_tools）",
+        "type": "string",
+        "default": "",
+        "hint": "留空则自动读取 astrbot_plugin_qq_tools 中的 gemini_video_config.api_key。"
+      },
+      "model_id": {
+        "description": "视频分析模型 ID（留空自动复用 qq_tools）",
+        "type": "string",
+        "default": "",
+        "hint": "留空则自动读取 qq_tools 的 model_id。"
+      },
+      "upload_mode": {
+        "description": "视频上传方式（留空自动复用 qq_tools）",
+        "type": "string",
+        "options": ["", "file_api", "inline_base64"],
+        "labels": ["自动跟随 qq_tools", "File API（推荐）", "Inline Base64"],
+        "default": "",
+        "hint": "留空则跟随 qq_tools 的 upload_mode 设置。"
+      },
+      "size_limit_mb": {
+        "description": "视频下载体积上限 MB（0 表示跟随 qq_tools）",
+        "type": "float",
+        "default": 0,
+        "hint": "填 0 自动跟随 qq_tools 的 size_limit；大于 0 则覆盖上限。"
+      },
+      "timeout": {
+        "description": "视频上传与理解超时秒数（0 表示跟随 qq_tools）",
+        "type": "int",
+        "default": 0,
+        "hint": "填 0 自动跟随 qq_tools 的 timeout；大于 0 则覆盖超时。"
+      },
+      "prompt": {
+        "description": "视频分析提示词（留空自动复用 qq_tools）",
+        "type": "text",
+        "default": "",
+        "hint": "留空则使用 qq_tools 的 prompt（若那边也为空，则使用默认详细描述提示词）。"
+      }
+    }
+  }
+}
