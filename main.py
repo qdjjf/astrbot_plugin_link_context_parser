@@ -5,7 +5,8 @@ from typing import Any
 
 from astrbot.api import AstrBotConfig, logger, web
 from astrbot.api.event import AstrMessageEvent, filter
-from astrbot.api.message_components import At, Image, Plain, Reply
+from astrbot.api.message_components import At, Image, Plain, Record, Reply
+from astrbot.api.provider import ProviderRequest
 from astrbot.api.star import Context, Star
 
 from .cookie_manager import CookieKeepaliveManager
@@ -17,6 +18,11 @@ from .settings_service import (
     SettingsValidationError,
 )
 from .video_analyzer import VideoAnalyzer
+from .voice_audio_converter import (
+    VoiceDirectConverter,
+    ensure_ffmpeg_binary,
+    ensure_silk_decoder,
+)
 
 PLUGIN_NAME = "astrbot_plugin_link_context_parser"
 
@@ -49,6 +55,7 @@ class LinkContextParserPlugin(Star):
             self.config["video_analysis"] = video_cfg
 
         self.video_analyzer = VideoAnalyzer(context, video_cfg)
+        self.voice_converter = VoiceDirectConverter()
         self.bridge = MultiPlatformBridge(
             context,
             self._web_settings,
@@ -88,7 +95,8 @@ class LinkContextParserPlugin(Star):
         logger.info(
             f"[链接前置解析] 加载完成 | 独立设置面板已注册 | 私聊: {self.private_chat_enable} "
             f"| 群聊(@/唤醒): {self.group_chat_enable} | 注入图片: {self.inject_images}(上限{self.max_images}) "
-            f"| 视频理解: {self._web_settings.get_section_value('video_analysis', 'enable', True)}"
+            f"| 视频理解: {self._web_settings.get_section_value('video_analysis', 'enable', True)} "
+            f"| QQ语音直传LLM: {self.voice_direct_enable}({self.voice_output_format})"
         )
 
     async def initialize(self) -> None:
@@ -110,6 +118,22 @@ class LinkContextParserPlugin(Star):
                 self._warm_check_browser(auto_install=auto_install),
                 name="link_parser_browser_check",
             )
+        if self.voice_direct_enable and self.voice_auto_install_deps:
+            asyncio.create_task(
+                self._warm_check_voice_deps(),
+                name="link_parser_voice_deps_check",
+            )
+
+    @staticmethod
+    async def _warm_check_voice_deps() -> None:
+        try:
+            silk_ok = await ensure_silk_decoder(auto_install=True)
+            ffmpeg_exe = await ensure_ffmpeg_binary(auto_install=True)
+            logger.info(
+                f"[链接前置解析·语音直传] 音频依赖检测完成 | silk解码: {silk_ok} | ffmpeg: {ffmpeg_exe or '未就绪'}"
+            )
+        except Exception as exc:
+            logger.debug(f"[链接前置解析·语音直传] 启动检测音频依赖跳过: {exc}")
 
     @staticmethod
     async def _warm_check_browser(*, auto_install: bool) -> None:
@@ -169,6 +193,46 @@ class LinkContextParserPlugin(Star):
             or "[链接内容解析]"
         ).strip()
 
+        # QQ 语音直传 LLM 运行时参数
+        self.voice_direct_enable = bool(
+            s.get_section_value("voice_direct", "enable", False)
+        )
+        self.voice_private_chat_enable = bool(
+            s.get_section_value("voice_direct", "private_chat_enable", True)
+        )
+        self.voice_group_chat_enable = bool(
+            s.get_section_value("voice_direct", "group_chat_enable", True)
+        )
+        self.voice_parse_reply = bool(
+            s.get_section_value("voice_direct", "parse_reply_voice", True)
+        )
+        raw_fmt = str(
+            s.get_section_value("voice_direct", "output_format", "mp3") or "mp3"
+        ).strip().lower()
+        self.voice_output_format = raw_fmt if raw_fmt in ("mp3", "wav") else "mp3"
+        self.voice_mp3_bitrate_kbps = max(
+            24,
+            min(
+                320,
+                int(s.get_section_value("voice_direct", "mp3_bitrate_kbps", 64) or 64),
+            ),
+        )
+        self.voice_max_size_mb = max(
+            1.0,
+            float(s.get_section_value("voice_direct", "max_size_mb", 15.0) or 15.0),
+        )
+        self.voice_auto_install_deps = bool(
+            s.get_section_value("voice_direct", "auto_install_deps", True)
+        )
+        self.voice_prompt_hint = str(
+            s.get_section_value(
+                "voice_direct",
+                "prompt_hint",
+                "[用户发送了一条语音消息，请直接聆听附带的音频内容并自然回应]",
+            )
+            or ""
+        ).strip()
+
         video_cfg = self.config.get("video_analysis")
         if isinstance(video_cfg, dict):
             self.video_analyzer.video_config = video_cfg
@@ -193,6 +257,14 @@ class LinkContextParserPlugin(Star):
         if getattr(self, "_last_keepalive_cfg", None) != keepalive_key:
             self._last_keepalive_cfg = keepalive_key
             self.cookie_keepalive.restart()
+        if self.voice_direct_enable and self.voice_auto_install_deps:
+            try:
+                asyncio.create_task(
+                    self._warm_check_voice_deps(),
+                    name="link_parser_voice_deps_check",
+                )
+            except RuntimeError:
+                pass
 
     async def _web_cookie_keepalive_api(self):
         """手动触发单平台或全部平台的 Cookie 访问保活并回写刷新字段。"""
@@ -374,6 +446,174 @@ class LinkContextParserPlugin(Star):
             )
         except Exception:
             return False
+
+    def _should_handle_voice_event(self, event: AstrMessageEvent) -> bool:
+        if not self.voice_direct_enable:
+            return False
+        if self._is_notice_event(event):
+            return False
+        try:
+            is_private = event.is_private_chat()
+        except Exception:
+            is_private = False
+        if is_private:
+            return self.voice_private_chat_enable
+        return self.voice_group_chat_enable and self._is_group_triggered(event)
+
+    @staticmethod
+    def _strip_record_segments_from_event(
+        event: AstrMessageEvent,
+        *,
+        strip_reply_records: bool,
+        fallback_hint: str,
+    ) -> None:
+        """移除事件中的原始 Record 段（避免触发下游外部 STT），必要时补一句纯语音提示词以保证防抖与唤醒放行。"""
+        msg_obj = getattr(event, "message_obj", None)
+        if msg_obj is not None and isinstance(getattr(msg_obj, "message", None), list):
+            cleaned_chain = []
+            for seg in msg_obj.message:
+                if isinstance(seg, Record):
+                    continue
+                if strip_reply_records and isinstance(seg, Reply) and getattr(seg, "chain", None):
+                    try:
+                        seg.chain = [c for c in (seg.chain or []) if not isinstance(c, Record)]
+                    except Exception:
+                        pass
+                cleaned_chain.append(seg)
+            has_text = bool((event.message_str or "").strip()) or any(
+                isinstance(seg, Plain) and (seg.text or "").strip()
+                for seg in cleaned_chain
+            )
+            if not has_text and fallback_hint:
+                cleaned_chain.append(Plain(text=fallback_hint))
+                event.message_str = fallback_hint
+                try:
+                    msg_obj.message_str = fallback_hint
+                except Exception:
+                    pass
+            msg_obj.message = cleaned_chain
+
+        raw = getattr(msg_obj, "raw_message", None) if msg_obj is not None else None
+        if isinstance(raw, dict) and isinstance(raw.get("message"), list):
+            cleaned_raw = [
+                seg
+                for seg in raw["message"]
+                if not (isinstance(seg, dict) and seg.get("type") == "record")
+            ]
+            if fallback_hint and not any(
+                isinstance(seg, dict)
+                and seg.get("type") == "text"
+                and str((seg.get("data") or {}).get("text", "")).strip()
+                for seg in cleaned_raw
+            ):
+                cleaned_raw.append({"type": "text", "data": {"text": fallback_hint}})
+            raw["message"] = cleaned_raw
+
+    @filter.event_message_type(filter.EventMessageType.ALL, priority=1500)
+    async def pre_convert_qq_voice(self, event: AstrMessageEvent):
+        """高优先级拦截 QQ 语音：在外部 STT / qq_enhance(1000) / 防抖动(50) 之前转码为 MP3/WAV 并暂存直传 LLM。"""
+        if not self._should_handle_voice_event(event):
+            return
+
+        records = self.voice_converter.extract_record_components(
+            event, include_reply=self.voice_parse_reply
+        )
+        if not records and self.voice_parse_reply:
+            records = await self.voice_converter.extract_reply_records_via_onebot(event)
+        if not records:
+            return
+
+        uid = event.unified_msg_origin
+        converted_items = []
+        for record_comp, from_reply, raw_data in records:
+            try:
+                converted = await self.voice_converter.convert_record(
+                    event,
+                    record_comp,
+                    raw_data=raw_data,
+                    from_reply=from_reply,
+                    output_format=self.voice_output_format,
+                    bitrate_kbps=self.voice_mp3_bitrate_kbps,
+                    max_size_mb=self.voice_max_size_mb,
+                    auto_install_deps=self.voice_auto_install_deps,
+                )
+                converted_items.append(converted)
+            except Exception as exc:
+                logger.warning(
+                    f"[链接前置解析·语音直传] QQ 语音转码失败（已保留原组件回退）: {type(exc).__name__}: {exc}"
+                )
+
+        if not converted_items:
+            return
+
+        self.voice_converter.enqueue_for_session(uid, converted_items)
+        try:
+            event.set_extra("link_parser_voice_direct_items", converted_items)
+        except Exception:
+            pass
+
+        hint_text = (
+            self.voice_prompt_hint
+            or "[用户发送了一条语音消息，请直接聆听附带的音频内容并自然回应]"
+        )
+        self._strip_record_segments_from_event(
+            event,
+            strip_reply_records=self.voice_parse_reply,
+            fallback_hint=hint_text,
+        )
+        summary = ", ".join(
+            f"{item.output_format}({item.size_bytes / 1024:.1f}KB)"
+            for item in converted_items
+        )
+        logger.info(
+            f"[链接前置解析·语音直传] 已转换 {len(converted_items)} 条 QQ 语音 [{summary}]，"
+            f"将跳过 STT 直接交给 LLM - 会话: {uid}"
+        )
+
+    @filter.on_llm_request(priority=10)
+    async def inject_direct_voice_to_llm(
+        self, event: AstrMessageEvent, req: ProviderRequest
+    ):
+        """在发往大模型前，把转换好的 MP3/WAV 语音注入 req.audio_urls。"""
+        if not self.voice_direct_enable:
+            return
+
+        uid = event.unified_msg_origin
+        items = self.voice_converter.pop_for_session(uid)
+        if not items:
+            extra_items = event.get_extra("link_parser_voice_direct_items")
+            if isinstance(extra_items, list) and extra_items:
+                items = list(extra_items)
+                try:
+                    event.set_extra("link_parser_voice_direct_items", None)
+                except Exception:
+                    pass
+        if not items:
+            return
+
+        if req.audio_urls is None:
+            req.audio_urls = []
+        existing = set(req.audio_urls)
+        added = 0
+        for item in items:
+            # 优先传持久化的本地绝对路径（如 .mp3/.wav），同时兼容直接传 data URL；
+            # AstrBot 核心在 assemble_context / Provider 阶段会自动适配为 input_audio / Gemini inline audio。
+            ref = item.audio_path if item.audio_path else item.to_data_url()
+            if ref not in existing:
+                req.audio_urls.append(ref)
+                existing.add(ref)
+                added += 1
+
+        if added:
+            if not (req.prompt or "").strip():
+                req.prompt = (
+                    self.voice_prompt_hint
+                    or "[用户发送了一条语音消息，请直接聆听附带的音频内容并自然回应]"
+                )
+            logger.info(
+                f"[链接前置解析·语音直传] 已向 LLM 请求注入 {added} 条转换后语音 "
+                f"({', '.join(i.output_format for i in items)}) - 会话: {uid}"
+            )
 
     @filter.event_message_type(filter.EventMessageType.ALL, priority=80)
     async def pre_parse_links(self, event: AstrMessageEvent):

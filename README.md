@@ -16,7 +16,8 @@
   - 自动探测设备上已安装的 Playwright Chromium 缓存或系统 Chrome / Chromium / Edge，找到即直接复用；
   - 若设备没有任何无头浏览器且开启自动安装开关（默认开启），后台自动执行 `playwright install chromium` 安装到插件独立数据目录。
 - **Gemini 视频内容理解**：支持将解析出的视频交由兼容 Gemini 的接口分析画面与语音内容（支持 File API 与 Inline Base64 自动回退）。
-- **独立 WebUI 设置面板**：内置插件管理页面，支持各平台开关、细项解析类型、扫码登录、Cookie（兼容标准 Header 与浏览器导出 JSON）管理与定时保活、代理及视频理解配置。
+- **QQ 语音直传 LLM（可独立开关）**：不经过语音转文字（STT）模型，自动将 QQ 收到的 SILK / AMR / WAV 等语音转码为 MP3 或 WAV 后直接交给支持音频输入的多模态大模型（支持私聊防抖合并多条语音、引用语音消息，缺失 `silk-python` / `imageio-ffmpeg` 时自动安装）。
+- **独立 WebUI 设置面板**：内置插件管理页面，支持各平台开关、细项解析类型、扫码登录、Cookie（兼容标准 Header 与浏览器导出 JSON）管理与定时保活、代理、视频理解与 QQ 语音直传配置。
 
 ## 安装方式
 
@@ -30,8 +31,10 @@
 aiohttp>=3.9.0
 beautifulsoup4>=4.12.0
 httpx>=0.27.0
+imageio-ffmpeg>=0.5.1
 playwright>=1.45.0
 qrcode[pil]>=7.4.0
+silk-python>=0.2.6
 xhshow>=0.2.0,<0.3.0
 ```
 

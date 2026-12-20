@@ -482,5 +482,70 @@
         "hint": "留空使用内置默认提示词。"
       }
     }
+  },
+  "voice_direct": {
+    "description": "QQ 语音直传 LLM",
+    "type": "object",
+    "hint": "不经过语音转文字（STT）模型，将收到的 QQ 语音转为 mp3/wav 后直接作为音频内容提交给支持音频的多模态大模型识别。",
+    "obvious_hint": true,
+    "items": {
+      "enable": {
+        "description": "启用 QQ 语音直传 LLM",
+        "type": "bool",
+        "default": false,
+        "hint": "开启后，收到 QQ 语音时不走 STT，直接转为目标音频格式并作为音频内容交给当前会话的大模型理解（请确保已关闭或避免重复触发外部 STT 插件）。",
+        "obvious_hint": true
+      },
+      "private_chat_enable": {
+        "description": "私聊启用语音直传",
+        "type": "bool",
+        "default": true,
+        "hint": "私聊收到语音时自动转码并与防抖动插件协同，随本轮消息一起交给大模型。"
+      },
+      "group_chat_enable": {
+        "description": "群聊启用语音直传（仅触发回复时）",
+        "type": "bool",
+        "default": true,
+        "hint": "群聊仅在机器人被 @、被引用回复或命中唤醒词时处理语音直传。"
+      },
+      "parse_reply_voice": {
+        "description": "支持引用消息中的 QQ 语音",
+        "type": "bool",
+        "default": true,
+        "hint": "当用户引用了一条语音消息进行回复时，也将被引用的语音转码后直传给大模型。"
+      },
+      "output_format": {
+        "description": "目标音频格式",
+        "type": "string",
+        "options": ["mp3", "wav"],
+        "labels": ["MP3（体积小，兼容 OpenAI/Gemini）", "WAV（无损 PCM，通用性最高）"],
+        "default": "mp3",
+        "hint": "将 QQ SILK/AMR 等语音转换为 mp3 或 wav 格式后再发送给大模型；若目标为 mp3 但本机缺少编码器会自动回退 wav。"
+      },
+      "mp3_bitrate_kbps": {
+        "description": "MP3 码率（kbps）",
+        "type": "int",
+        "default": 64,
+        "hint": "仅输出格式为 mp3 时生效，建议 48～128 kbps（人声 64 kbps 清晰且省流量）。"
+      },
+      "max_size_mb": {
+        "description": "单条语音体积上限（MB）",
+        "type": "float",
+        "default": 15.0,
+        "hint": "超过该体积的语音将跳过直传，避免撑爆请求体。"
+      },
+      "auto_install_deps": {
+        "description": "缺失音频依赖时自动安装",
+        "type": "bool",
+        "default": true,
+        "hint": "开启后，若本机缺少 silk-python 或 ffmpeg（imageio-ffmpeg），将自动安装所需依赖。"
+      },
+      "prompt_hint": {
+        "description": "语音附带提示词",
+        "type": "string",
+        "default": "[用户发送了一条语音消息，请直接聆听附带的音频内容并自然回应]",
+        "hint": "当用户仅发送纯语音没有附带文字时，注入一条简短上下文提示以便模型正常回应（留空则使用默认占位）。"
+      }
+    }
   }
 }

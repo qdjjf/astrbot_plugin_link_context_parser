@@ -9,6 +9,10 @@ const PANEL_META = {
     title: "Gemini 视频理解",
     desc: "配置用于解析视频画面的 Gemini 接口地址、API Key 与模型；提示词可用 Shift + Enter 换行。",
   },
+  voice: {
+    title: "QQ 语音直传 LLM",
+    desc: "不经 STT 语音转文字，将 QQ 语音转为 MP3/WAV 后直接提交给支持音频的多模态大模型；开关即时生效。",
+  },
   network: {
     title: "网络与平台代理",
     desc: "配置各平台独立超时、画质与代理规则；开关即时生效，输入框按 Enter 应用。",
@@ -102,7 +106,12 @@ export function createSettingsPanels(state, submit) {
       element("p", { id: `${id}-hint`, class: "description" }, field.hint),
     );
 
-    const stacked = field.type === "text" || field.key === "proxy_url" || field.key === "api_url" || field.key === "api_key";
+    const stacked =
+      field.type === "text" ||
+      field.key === "proxy_url" ||
+      field.key === "api_url" ||
+      field.key === "api_key" ||
+      field.key === "prompt_hint";
     const container = element("div", {
       class: `field-row settings-row${stacked ? " settings-row-stacked" : ""}`,
     });

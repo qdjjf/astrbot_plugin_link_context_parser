@@ -71,7 +71,7 @@ async function submit(change, onApplied, controlId) {
   const activeId = controlId || document.activeElement?.id;
   state.busy = true;
   document
-    .querySelectorAll(":is(#platform-panel, #basic-panel, #video-panel, #network-panel) :is(input, textarea, select, button)")
+    .querySelectorAll(":is(#platform-panel, #basic-panel, #video-panel, #voice-panel, #network-panel) :is(input, textarea, select, button)")
     .forEach((control) => {
       control.disabled = true;
     });

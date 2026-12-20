@@ -541,9 +541,90 @@ NETWORK_FIELDS: tuple[dict[str, Any], ...] = (
     },
 )
 
+VOICE_FIELDS: tuple[dict[str, Any], ...] = (
+    {
+        "key": "enable",
+        "section": "voice_direct",
+        "label": "启用 QQ 语音直传 LLM",
+        "hint": "不经语音转文字（STT），将收到的 QQ 语音转为 mp3/wav 直接提交给支持音频的多模态大模型（建议先关闭外部 STT 或 qq_enhance 语音回退，避免重复转写）。",
+        "type": "bool",
+        "default": False,
+    },
+    {
+        "key": "private_chat_enable",
+        "section": "voice_direct",
+        "label": "私聊启用语音直传",
+        "hint": "私聊收到语音时自动转码并与防抖动插件协同，随本轮消息一起交给大模型。",
+        "type": "bool",
+        "default": True,
+    },
+    {
+        "key": "group_chat_enable",
+        "section": "voice_direct",
+        "label": "群聊启用语音直传（仅触发回复时）",
+        "hint": "群聊仅在机器人被 @、被引用回复或命中唤醒词时处理语音直传。",
+        "type": "bool",
+        "default": True,
+    },
+    {
+        "key": "parse_reply_voice",
+        "section": "voice_direct",
+        "label": "支持引用消息中的 QQ 语音",
+        "hint": "当用户引用了一条语音消息回复时，也把被引用的语音转码后直传给大模型。",
+        "type": "bool",
+        "default": True,
+    },
+    {
+        "key": "output_format",
+        "section": "voice_direct",
+        "label": "目标音频格式",
+        "hint": "优先转为 mp3（体积小、通用性强）或 wav（无损 PCM）；若目标为 mp3 但本机缺少编码器会自动回退 wav。",
+        "type": "string",
+        "default": "mp3",
+        "options": ["mp3", "wav"],
+        "labels": ["MP3（体积小，推荐）", "WAV（无损 PCM）"],
+    },
+    {
+        "key": "mp3_bitrate_kbps",
+        "section": "voice_direct",
+        "label": "MP3 码率（kbps）",
+        "hint": "仅输出格式为 mp3 时生效，范围 24～320 kbps，人声推荐 64 kbps。",
+        "type": "int",
+        "default": 64,
+        "min": 24,
+        "max": 320,
+    },
+    {
+        "key": "max_size_mb",
+        "section": "voice_direct",
+        "label": "单条语音体积上限（MB）",
+        "hint": "超过该体积的语音将跳过直传（范围 1～50 MB，默认 15 MB）。",
+        "type": "float",
+        "default": 15.0,
+        "min": 1.0,
+        "max": 50.0,
+    },
+    {
+        "key": "auto_install_deps",
+        "section": "voice_direct",
+        "label": "缺失音频依赖时自动安装",
+        "hint": "检测到缺少 silk-python 或 ffmpeg（imageio-ffmpeg）时自动在后台安装。",
+        "type": "bool",
+        "default": True,
+    },
+    {
+        "key": "prompt_hint",
+        "section": "voice_direct",
+        "label": "纯语音附带提示词",
+        "hint": "用户只发语音未发文字时附带的简短提示，引导大模型直接听音频并回应。",
+        "type": "string",
+        "default": "[用户发送了一条语音消息，请直接聆听附带的音频内容并自然回应]",
+    },
+)
+
 ALL_FIELD_SPECS: dict[tuple[str, str], dict[str, Any]] = {
     (spec["section"], spec["key"]): spec
-    for spec in (*BASIC_FIELDS, *VIDEO_FIELDS, *NETWORK_FIELDS)
+    for spec in (*BASIC_FIELDS, *VIDEO_FIELDS, *NETWORK_FIELDS, *VOICE_FIELDS)
 }
 
 
@@ -712,6 +793,7 @@ class LinkContextSettingsService:
             "network",
             "proxy_switches",
             "video_analysis",
+            "voice_direct",
         ):
             if not isinstance(self.config.get(sec), MutableMapping):
                 self.config[sec] = {}
@@ -913,6 +995,12 @@ class LinkContextSettingsService:
                         "fields": self._serialize_fields(VIDEO_FIELDS),
                     }
                 ],
+                "voice": [
+                    {
+                        "title": "QQ 语音直传大模型设置",
+                        "fields": self._serialize_fields(VOICE_FIELDS),
+                    }
+                ],
                 "network": [
                     {
                         "title": "请求、画质与代理设置",
@@ -965,6 +1053,7 @@ class LinkContextSettingsService:
                     "network",
                     "proxy_switches",
                     "video_analysis",
+                    "voice_direct",
                 )
             }
             next_parse_types = deepcopy(self._parse_types)
