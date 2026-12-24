@@ -111,7 +111,8 @@ export function createSettingsPanels(state, submit) {
       field.key === "proxy_url" ||
       field.key === "api_url" ||
       field.key === "api_key" ||
-      field.key === "prompt_hint";
+      field.key === "prompt_hint" ||
+      field.key === "history_placeholder";
     const container = element("div", {
       class: `field-row settings-row${stacked ? " settings-row-stacked" : ""}`,
     });

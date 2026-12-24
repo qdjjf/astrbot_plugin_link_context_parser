@@ -5,6 +5,9 @@ export function createPlatformPanel(state, submit, bridge, refreshSettings) {
   const loginStates = new Map();
   const loginPolls = new Map();
   const keepalivePending = new Set();
+  const revealedTokens = new Set();
+  const copiedTokens = new Map();
+  let editingTokenAccount = "";
   const list = document.querySelector("#platform-list");
   const detail = document.querySelector("#detail");
   const scroll = document.querySelector("#detail-scroll");
@@ -354,44 +357,293 @@ export function createPlatformPanel(state, submit, bridge, refreshSettings) {
     return section;
   }
 
+  function maskToken(token) {
+    const raw = String(token || "");
+    if (!raw) return "";
+    if (raw.length <= 12) return `${raw.slice(0, 4)}••••`;
+    return `${raw.slice(0, 8)}••••••••••••${raw.slice(-4)}`;
+  }
+
+  async function copyTokenText(account, token) {
+    let ok = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(token);
+        ok = true;
+      }
+    } catch {
+      ok = false;
+    }
+    if (!ok) {
+      const helper = element("textarea", { class: "sr-only" });
+      helper.value = token;
+      document.body.append(helper);
+      helper.select();
+      try {
+        ok = document.execCommand("copy");
+      } catch {
+        ok = false;
+      }
+      helper.remove();
+    }
+    if (ok) {
+      const prevTimer = copiedTokens.get(account);
+      if (prevTimer) window.clearTimeout(prevTimer);
+      const timer = window.setTimeout(() => {
+        copiedTokens.delete(account);
+        render();
+      }, 1800);
+      copiedTokens.set(account, timer);
+      render();
+    }
+  }
+
   function tokenForm(platform) {
     const section = element("section", { class: "card" });
-    section.append(element("h3", {}, "GitHub Token"));
+    section.append(element("h3", {}, "GitHub Token 账号列表"));
+
+    const tokenData = platform.token || {};
+    const items = Array.isArray(tokenData.items) ? tokenData.items : [];
+    const activeAccount = String(tokenData.active_account || "");
+    const currentValue = String(tokenData.value || "");
+
     section.append(
       element(
         "p",
         { class: "description" },
-        platform.token.value
-          ? "已配置 Token，修改后按 Enter 或点击保存即可更新。"
-          : "选填，用于提高 GitHub 请求速率限制。",
+        activeAccount
+          ? `当前启用账号：${activeAccount}。可在下方列表中随时切换、显示/隐藏明文、复制、编辑或新增其他账号 Token。`
+          : currentValue
+            ? "已配置 Token，可在下方添加账号名称以便切换管理。"
+            : "选填，用于提高 GitHub 仓库请求速率限制；支持保存多个账号并随时切换查看。",
       ),
     );
 
-    const form = element("form", { autocomplete: "off" });
-    const input = createCredentialField({
-      key: "github_token",
-      label: "GitHub Token",
-      value: platform.token.value,
-      maxlength: "512",
-      placeholder: "输入 GitHub Token",
+    if (items.length > 0) {
+      const listBox = element("div", { class: "token-list" });
+      for (const item of items) {
+        const isActive = item.account === activeAccount;
+        const isRevealed = revealedTokens.has(item.account);
+        const row = element("div", {
+          class: `token-item${isActive ? " is-active" : ""}`,
+        });
+
+        const info = element("div", { class: "token-item-info" });
+        const head = element("div", { class: "token-item-head" });
+        head.append(element("span", { class: "token-account" }, item.account));
+        if (isActive) {
+          head.append(element("span", { class: "token-badge" }, "当前使用"));
+        }
+        info.append(
+          head,
+          element(
+            "code",
+            { class: "token-value" },
+            isRevealed ? item.token : maskToken(item.token),
+          ),
+        );
+
+        const rowActions = element("div", { class: "token-item-actions" });
+
+        const switchBtn = element(
+          "button",
+          {
+            class: isActive ? "button" : "button primary",
+            type: "button",
+          },
+          isActive ? "停用" : "切换使用",
+        );
+        switchBtn.disabled = locked();
+        switchBtn.addEventListener("click", () => {
+          submit({
+            github_tokens: {
+              action: "select",
+              account: isActive ? "" : item.account,
+            },
+          });
+        });
+
+        const viewBtn = element(
+          "button",
+          { class: "button", type: "button" },
+          isRevealed ? "隐藏" : "查看",
+        );
+        viewBtn.addEventListener("click", () => {
+          if (revealedTokens.has(item.account)) {
+            revealedTokens.delete(item.account);
+          } else {
+            revealedTokens.add(item.account);
+          }
+          render();
+        });
+
+        const copyBtn = element(
+          "button",
+          { class: "button", type: "button" },
+          copiedTokens.has(item.account) ? "已复制" : "复制",
+        );
+        copyBtn.addEventListener("click", () => {
+          copyTokenText(item.account, item.token);
+        });
+
+        const editBtn = element(
+          "button",
+          { class: "button", type: "button" },
+          editingTokenAccount === item.account ? "编辑中" : "编辑",
+        );
+        editBtn.disabled = locked();
+        editBtn.addEventListener("click", () => {
+          editingTokenAccount = item.account;
+          drafts.set("github_token_account", item.account);
+          drafts.set("github_token_value", item.token);
+          render();
+          document.getElementById("github_token_account")?.focus();
+        });
+
+        const delBtn = element("button", { class: "button danger", type: "button" }, "删除");
+        delBtn.disabled = locked();
+        delBtn.addEventListener("click", () => {
+          if (editingTokenAccount === item.account) {
+            editingTokenAccount = "";
+            drafts.delete("github_token_account");
+            drafts.delete("github_token_value");
+          }
+          revealedTokens.delete(item.account);
+          submit({
+            github_tokens: {
+              action: "delete",
+              account: item.account,
+            },
+          });
+        });
+
+        rowActions.append(switchBtn, viewBtn, copyBtn, editBtn, delBtn);
+        row.append(info, rowActions);
+        listBox.append(row);
+      }
+      section.append(listBox);
+    }
+
+    const formTitle = element(
+      "p",
+      { class: "description token-form-title" },
+      editingTokenAccount
+        ? `正在编辑账号「${editingTokenAccount}」：`
+        : "新增或覆盖账号 Token：",
+    );
+    section.append(formTitle);
+
+    const form = element("form", { class: "token-form", autocomplete: "off" });
+    const fields = element("div", { class: "token-form-grid" });
+
+    const accountInput = createCredentialField({
+      key: "github_token_account",
+      label: "GitHub 账号名",
+      value: "",
+      maxlength: "128",
+      placeholder: "账号名（例如 main / work）",
     });
-    input.disabled = locked();
-    input.addEventListener("keydown", submitOnEnter(form));
+    accountInput.disabled = locked();
+
+    const tokenInput = createCredentialField({
+      key: "github_token_value",
+      label: "GitHub Token",
+      value: "",
+      maxlength: "512",
+      placeholder: "输入 GitHub Token（ghp_... / github_pat_...）",
+    });
+    tokenInput.disabled = locked();
+    tokenInput.addEventListener("keydown", submitOnEnter(form));
+
+    fields.append(accountInput, tokenInput);
 
     const actions = element("div", { class: "form-actions" });
-    const saveBtn = element("button", { class: "button primary", type: "submit" }, "保存 Token");
+    const saveBtn = element(
+      "button",
+      { class: "button primary", type: "submit" },
+      editingTokenAccount ? "保存修改" : "添加并保存",
+    );
     saveBtn.disabled = locked();
     actions.append(saveBtn);
 
+    if (!editingTokenAccount) {
+      const saveAndUseBtn = element(
+        "button",
+        { class: "button", type: "button" },
+        "添加并立即切换",
+      );
+      saveAndUseBtn.disabled = locked();
+      saveAndUseBtn.addEventListener("click", () => {
+        const account = accountInput.value.trim();
+        const tokenVal = tokenInput.value.trim();
+        if (!account) {
+          accountInput.focus();
+          return;
+        }
+        if (!tokenVal) {
+          tokenInput.focus();
+          return;
+        }
+        submit(
+          {
+            github_tokens: {
+              action: "upsert",
+              account,
+              token: tokenVal,
+              activate: true,
+            },
+          },
+          () => {
+            editingTokenAccount = "";
+            drafts.delete("github_token_account");
+            drafts.delete("github_token_value");
+          },
+        );
+      });
+      actions.append(saveAndUseBtn);
+    } else {
+      const cancelBtn = element("button", { class: "button", type: "button" }, "取消编辑");
+      cancelBtn.disabled = locked();
+      cancelBtn.addEventListener("click", () => {
+        editingTokenAccount = "";
+        drafts.delete("github_token_account");
+        drafts.delete("github_token_value");
+        render();
+      });
+      actions.append(cancelBtn);
+    }
+
     form.addEventListener("submit", (event) => {
       event.preventDefault();
-      const value = input.value.trim();
-      if (value || platform.token.value) {
-        submit({ github_token: value }, () => drafts.delete("github_token"));
+      const account = accountInput.value.trim();
+      const tokenVal = tokenInput.value.trim();
+      if (!account) {
+        accountInput.focus();
+        return;
       }
+      if (!tokenVal) {
+        tokenInput.focus();
+        return;
+      }
+      submit(
+        {
+          github_tokens: {
+            action: "upsert",
+            account,
+            token: tokenVal,
+            original_account: editingTokenAccount || "",
+            activate: !activeAccount,
+          },
+        },
+        () => {
+          editingTokenAccount = "";
+          drafts.delete("github_token_account");
+          drafts.delete("github_token_value");
+        },
+      );
     });
 
-    form.append(input, actions);
+    form.append(fields, actions);
     section.append(form);
     return section;
   }

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Awaitable, Callable, Iterator, Mapping, MutableMapping
 from copy import deepcopy
 from dataclasses import dataclass
@@ -12,6 +13,8 @@ from astrbot.api import logger
 FEATURES_KV_KEY = "link_context_parser_webui_settings_v1"
 MAX_COOKIE_LENGTH = 16384
 MAX_TOKEN_LENGTH = 512
+MAX_GITHUB_TOKENS = 50
+MAX_GITHUB_ACCOUNT_LENGTH = 128
 
 
 class SettingsValidationError(ValueError):
@@ -620,6 +623,22 @@ VOICE_FIELDS: tuple[dict[str, Any], ...] = (
         "type": "string",
         "default": "[用户发送了一条语音消息，请直接聆听附带的音频内容并自然回应]",
     },
+    {
+        "key": "sanitize_history",
+        "section": "voice_direct",
+        "label": "回复后将历史里的音频替换为文本占位",
+        "hint": "开启后，本轮回复完成写入上下文历史前会自动把原始音频数据替换为简短文本占位，避免数据库膨胀或其他插件读取上下文报错。",
+        "type": "bool",
+        "default": True,
+    },
+    {
+        "key": "history_placeholder",
+        "section": "voice_direct",
+        "label": "历史记录音频占位文本",
+        "hint": "本轮听取完语音后，落盘保存到上下文历史里的替代文本。",
+        "type": "string",
+        "default": "[用户发送了一条语音消息（已听取，音频原始数据已脱敏清理）]",
+    },
 )
 
 ALL_FIELD_SPECS: dict[tuple[str, str], dict[str, Any]] = {
@@ -858,6 +877,107 @@ class LinkContextSettingsService:
                 return val.strip()
         return ""
 
+    @staticmethod
+    def _validate_github_token_str(token: Any) -> str:
+        if (
+            not isinstance(token, str)
+            or len(token) > MAX_TOKEN_LENGTH
+            or any(c in token for c in "\r\n\x00")
+        ):
+            raise SettingsValidationError("GitHub Token 格式无效或过长")
+        return token.strip()
+
+    @staticmethod
+    def _validate_github_account_str(account: Any) -> str:
+        if (
+            not isinstance(account, str)
+            or len(account) > MAX_GITHUB_ACCOUNT_LENGTH
+            or any(c in account for c in "\r\n\x00")
+        ):
+            raise SettingsValidationError("GitHub 账号名格式无效或过长")
+        return account.strip()
+
+    def _parse_github_tokens_raw(self) -> list[dict[str, str]]:
+        raw = self.get_section_value("network", "github_tokens", "[]")
+        items: Any = []
+        if isinstance(raw, str):
+            text = raw.strip()
+            if text:
+                try:
+                    items = json.loads(text)
+                except ValueError:
+                    items = []
+        elif isinstance(raw, list):
+            items = raw
+
+        result: list[dict[str, str]] = []
+        seen: set[str] = set()
+        if isinstance(items, list):
+            for entry in items:
+                if not isinstance(entry, Mapping):
+                    continue
+                account = str(entry.get("account", "") or "").strip()
+                token = str(entry.get("token", "") or "").strip()
+                if not account or not token:
+                    continue
+                if len(account) > MAX_GITHUB_ACCOUNT_LENGTH or len(token) > MAX_TOKEN_LENGTH:
+                    continue
+                if any(c in account for c in "\r\n\x00") or any(c in token for c in "\r\n\x00"):
+                    continue
+                if account in seen:
+                    continue
+                seen.add(account)
+                result.append({"account": account, "token": token})
+                if len(result) >= MAX_GITHUB_TOKENS:
+                    break
+        return result
+
+    def _get_github_token_state(self) -> tuple[list[dict[str, str]], str, str]:
+        """返回 (items, active_account, current_token)，自动兼容历史单 Token 配置。"""
+        items = self._parse_github_tokens_raw()
+        current_token = str(self.get_section_value("network", "github_token", "") or "").strip()
+        active_account = str(
+            self.get_section_value("network", "github_active_account", "") or ""
+        ).strip()
+
+        if current_token and not any(it["token"] == current_token for it in items):
+            fallback_name = active_account or "默认账号"
+            if any(it["account"] == fallback_name for it in items):
+                idx = 1
+                while any(it["account"] == f"{fallback_name}_{idx}" for it in items):
+                    idx += 1
+                fallback_name = f"{fallback_name}_{idx}"
+            items = [{"account": fallback_name, "token": current_token}, *items]
+
+        if active_account:
+            matched = next((it for it in items if it["account"] == active_account), None)
+            if matched is not None:
+                if not current_token:
+                    current_token = matched["token"]
+            else:
+                active_account = ""
+
+        if not active_account and current_token:
+            matched_by_tok = next((it for it in items if it["token"] == current_token), None)
+            if matched_by_tok is not None:
+                active_account = matched_by_tok["account"]
+
+        return items, active_account, current_token
+
+    def _write_github_token_state(
+        self, items: list[dict[str, str]], active_account: str
+    ) -> None:
+        self._ensure_sections()
+        net = self.config["network"]
+        net["github_tokens"] = json.dumps(items, ensure_ascii=False)
+        matched = next((it for it in items if it["account"] == active_account), None)
+        if matched is not None:
+            net["github_active_account"] = matched["account"]
+            net["github_token"] = matched["token"]
+        else:
+            net["github_active_account"] = ""
+            net["github_token"] = ""
+
     async def normalize_existing_cookies(self) -> bool:
         """启动时检查已有配置里是否直接手填了 JSON Cookies，若有则自动标准化并持久化。"""
         from .cookie_manager import normalize_cookie_input
@@ -969,8 +1089,11 @@ class LinkContextSettingsService:
                 },
             }
             if meta.has_token:
+                gh_items, gh_active, gh_current = self._get_github_token_state()
                 item["token"] = {
-                    "value": str(self.get_section_value("network", "github_token", "") or "").strip()
+                    "value": gh_current,
+                    "active_account": gh_active,
+                    "items": gh_items,
                 }
             platforms.append(item)
 
@@ -1029,6 +1152,7 @@ class LinkContextSettingsService:
             "cookies",
             "clear_cookies",
             "github_token",
+            "github_tokens",
             "proxy_switches",
             "section_settings",
         }
@@ -1118,16 +1242,102 @@ class LinkContextSettingsService:
                         self.config["cookies"][meta.cookie_key] = ""
                         native_dirty = True
 
-                # 4. GitHub Token
+                # 4. GitHub Token（支持单 Token 兼容更新 + 多账号 Token 列表操作）
+                if "github_tokens" in payload:
+                    gh_payload = payload["github_tokens"]
+                    if not isinstance(gh_payload, Mapping):
+                        raise SettingsValidationError("GitHub Token 列表操作格式无效")
+                    gh_items, gh_active, _ = self._get_github_token_state()
+                    action = str(gh_payload.get("action", "") or "").strip()
+                    if action == "upsert":
+                        account = self._validate_github_account_str(gh_payload.get("account", ""))
+                        token_val = self._validate_github_token_str(gh_payload.get("token", ""))
+                        if not account:
+                            raise SettingsValidationError("请填写 GitHub 账号名称")
+                        if not token_val:
+                            raise SettingsValidationError("请填写 GitHub Token")
+                        orig_account = self._validate_github_account_str(
+                            gh_payload.get("original_account", "")
+                        )
+                        target_key = orig_account or account
+                        existing_idx = next(
+                            (i for i, it in enumerate(gh_items) if it["account"] == target_key),
+                            None,
+                        )
+                        if (
+                            orig_account
+                            and orig_account != account
+                            and any(it["account"] == account for it in gh_items)
+                        ):
+                            raise SettingsValidationError(f"账号 {account} 已存在，请换一个名称")
+                        if existing_idx is not None:
+                            gh_items[existing_idx] = {"account": account, "token": token_val}
+                            if gh_active == target_key:
+                                gh_active = account
+                        else:
+                            if len(gh_items) >= MAX_GITHUB_TOKENS:
+                                raise SettingsValidationError(
+                                    f"最多只能保存 {MAX_GITHUB_TOKENS} 个 GitHub Token"
+                                )
+                            gh_items.append({"account": account, "token": token_val})
+                        activate = gh_payload.get("activate")
+                        if activate is True or not gh_active:
+                            gh_active = account
+                        self._write_github_token_state(gh_items, gh_active)
+                        native_dirty = True
+                    elif action == "select":
+                        account = self._validate_github_account_str(gh_payload.get("account", ""))
+                        if not account:
+                            self._write_github_token_state(gh_items, "")
+                        else:
+                            if not any(it["account"] == account for it in gh_items):
+                                raise SettingsValidationError(f"未找到 GitHub 账号：{account}")
+                            self._write_github_token_state(gh_items, account)
+                        native_dirty = True
+                    elif action == "delete":
+                        account = self._validate_github_account_str(gh_payload.get("account", ""))
+                        next_items = [it for it in gh_items if it["account"] != account]
+                        if len(next_items) == len(gh_items):
+                            raise SettingsValidationError(f"未找到 GitHub 账号：{account}")
+                        next_active = gh_active
+                        if gh_active == account:
+                            next_active = next_items[0]["account"] if next_items else ""
+                        self._write_github_token_state(next_items, next_active)
+                        native_dirty = True
+                    else:
+                        raise SettingsValidationError("不支持的 GitHub Token 列表操作")
+
                 if "github_token" in payload:
-                    token = payload["github_token"]
-                    if (
-                        not isinstance(token, str)
-                        or len(token) > MAX_TOKEN_LENGTH
-                        or any(c in token for c in "\r\n\x00")
-                    ):
-                        raise SettingsValidationError("GitHub Token 格式无效或过长")
-                    self.config["network"]["github_token"] = token.strip()
+                    clean_token = self._validate_github_token_str(payload["github_token"])
+                    gh_items, gh_active, _ = self._get_github_token_state()
+                    if not clean_token:
+                        self._write_github_token_state(gh_items, "")
+                    else:
+                        if gh_active and any(it["account"] == gh_active for it in gh_items):
+                            gh_items = [
+                                {"account": it["account"], "token": clean_token}
+                                if it["account"] == gh_active
+                                else it
+                                for it in gh_items
+                            ]
+                            self._write_github_token_state(gh_items, gh_active)
+                        else:
+                            matched = next(
+                                (it for it in gh_items if it["token"] == clean_token), None
+                            )
+                            if matched is not None:
+                                self._write_github_token_state(gh_items, matched["account"])
+                            else:
+                                fallback = "默认账号"
+                                if any(it["account"] == fallback for it in gh_items):
+                                    idx = 1
+                                    while any(
+                                        it["account"] == f"{fallback}_{idx}" for it in gh_items
+                                    ):
+                                        idx += 1
+                                    fallback = f"{fallback}_{idx}"
+                                gh_items.append({"account": fallback, "token": clean_token})
+                                self._write_github_token_state(gh_items, fallback)
                     native_dirty = True
 
                 # 5. 分组表单字段 (basic / video_analysis / network)

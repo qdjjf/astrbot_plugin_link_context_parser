@@ -356,10 +356,22 @@
         "hint": "用于视频理解下载的目标清晰度，受账号权限和视频可用档位限制。"
       },
       "github_token": {
-        "description": "GitHub Token",
+        "description": "当前生效 GitHub Token",
         "type": "text",
         "default": "",
-        "hint": "选填，用于提高 GitHub 仓库页面请求的速率限制。"
+        "hint": "选填，用于提高 GitHub 仓库页面请求的速率限制；会自动与下方多账号 Token 列表的当前选中项保持同步。"
+      },
+      "github_active_account": {
+        "description": "当前启用的 GitHub 账号名称",
+        "type": "string",
+        "default": "",
+        "hint": "与 GitHub Token 列表配合使用，记录当前选中的账号标识。"
+      },
+      "github_tokens": {
+        "description": "GitHub Token 账号列表（JSON）",
+        "type": "text",
+        "default": "[]",
+        "hint": "保存多个 GitHub 账号与对应 Token 的列表，可在插件设置面板中随时查看、复制、新增、删除与一键切换。"
       },
       "proxy_url": {
         "description": "代理地址",
@@ -545,6 +557,18 @@
         "type": "string",
         "default": "[用户发送了一条语音消息，请直接聆听附带的音频内容并自然回应]",
         "hint": "当用户仅发送纯语音没有附带文字时，注入一条简短上下文提示以便模型正常回应（留空则使用默认占位）。"
+      },
+      "sanitize_history": {
+        "description": "回复后将上下文历史里的音频替换为文本占位",
+        "type": "bool",
+        "default": true,
+        "hint": "开启后，大模型本轮听完语音并完成回复后，写入历史记录时会自动把 audio_url/音频原始数据替换为纯文本占位，防止其他插件解析出错或换模型报错。"
+      },
+      "history_placeholder": {
+        "description": "历史记录中的语音占位文本",
+        "type": "string",
+        "default": "[用户发送了一条语音消息（已听取，音频原始数据已脱敏清理）]",
+        "hint": "落盘写入会话上下文历史时用来替代原始音频块的文本描述。"
       }
     }
   }
