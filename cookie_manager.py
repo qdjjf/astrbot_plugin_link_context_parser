@@ -623,6 +623,100 @@ class CookieKeepaliveManager:
             )
             return False, {}, f"{type(exc).__name__}"
 
+    async def _refresh_qq_music_musickey(
+        self,
+        cookie_header: str,
+        *,
+        proxy_url: str | None,
+        timeout_sec: float,
+    ) -> dict[str, str]:
+        """调用 QQ 音乐 music.login.LoginServer.Login 主动续签 72 小时有效期的 qm_keyst / qqmusic_key。"""
+        pairs = dict(parse_cookie_pairs(cookie_header))
+        uin_raw = str(pairs.get("uin") or pairs.get("p_uin") or "").strip()
+        uin = "".join(ch for ch in uin_raw if ch.isdigit()).lstrip("0")
+        is_wx = bool(pairs.get("wxrefresh_token") and pairs.get("wxopenid")) and not bool(
+            pairs.get("psrf_qqrefresh_token")
+        )
+        openid = str(pairs.get("wxopenid") if is_wx else pairs.get("psrf_qqopenid") or "").strip()
+        refresh_token = str(
+            pairs.get("wxrefresh_token") if is_wx else pairs.get("psrf_qqrefresh_token") or ""
+        ).strip()
+        access_token = str(pairs.get("psrf_qqaccess_token") or "").strip()
+        musickey = str(pairs.get("qm_keyst") or pairs.get("qqmusic_key") or "").strip()
+        if not uin or not openid or not refresh_token:
+            return {}
+
+        # 若距上次创建不足 24 小时且 musickey 存在，无需每次保活都强行换 key
+        ct_raw = str(pairs.get("psrf_musickey_createtime") or "").strip()
+        if musickey and ct_raw.isdigit() and (time.time() - int(ct_raw)) < 86400:
+            return {}
+
+        payload = {
+            "comm": {
+                "ct": 24,
+                "cv": 0,
+                "uin": uin,
+                "format": "json",
+                "inCharset": "utf-8",
+                "outCharset": "utf-8",
+                "platform": "yqq.json",
+                "g_tk": 5381,
+                "authst": musickey,
+                "qq": uin,
+                "tmeLoginType": 1 if is_wx else 2,
+            },
+            "req_0": {
+                "module": "music.login.LoginServer",
+                "method": "Login",
+                "param": {
+                    "openid": openid,
+                    "access_token": access_token,
+                    "refresh_token": refresh_token,
+                    "musicid": int(uin),
+                    "musickey": musickey,
+                    "refresh_key": "",
+                    "loginMode": 1 if is_wx else 2,
+                },
+            },
+        }
+        client_kwargs: dict[str, Any] = {
+            "timeout": httpx.Timeout(timeout_sec),
+            "follow_redirects": True,
+        }
+        if proxy_url:
+            client_kwargs["proxy"] = proxy_url
+        try:
+            async with httpx.AsyncClient(**client_kwargs) as client:
+                resp = await client.post(
+                    "https://u.y.qq.com/cgi-bin/musicu.fcg",
+                    json=payload,
+                    headers={
+                        "User-Agent": DEFAULT_UA,
+                        "Referer": "https://y.qq.com/",
+                        "Origin": "https://y.qq.com",
+                        "Cookie": cookie_header,
+                    },
+                )
+            data = ((resp.json() or {}).get("req_0") or {}).get("data") or {}
+            new_key = str(data.get("musickey") or "").strip()
+            if not new_key:
+                return {}
+            updates: dict[str, str] = {
+                "qm_keyst": new_key,
+                "qqmusic_key": new_key,
+                "psrf_musickey_createtime": str(int(data.get("musickeyCreateTime") or int(time.time()))),
+            }
+            if data.get("refresh_token"):
+                updates["wxrefresh_token" if is_wx else "psrf_qqrefresh_token"] = str(data["refresh_token"])
+            if data.get("access_token") and not is_wx:
+                updates["psrf_qqaccess_token"] = str(data["access_token"])
+            if data.get("encryptUin"):
+                updates["euin"] = str(data["encryptUin"])
+            return updates
+        except Exception as exc:
+            logger.debug(f"[链接前置解析] QQ 音乐 musickey 主动续签失败: {type(exc).__name__}: {exc}")
+            return {}
+
     async def _probe_single(
         self,
         target: KeepaliveTarget,
@@ -638,22 +732,35 @@ class CookieKeepaliveManager:
         display_name = meta.name if meta else pkey
         now_ts = int(time.time())
 
+        effective_cookie = cookie_header
+        api_changed: list[str] = []
+        if pkey == "qq_music":
+            qq_updates = await self._refresh_qq_music_musickey(
+                effective_cookie,
+                proxy_url=proxy_url,
+                timeout_sec=timeout_sec,
+            )
+            if qq_updates:
+                effective_cookie, api_changed = merge_cookie_updates(
+                    effective_cookie, qq_updates
+                )
+
         browser_used = False
         browser_updates: dict[str, str] = {}
         if use_browser:
             browser_used, browser_updates, _ = await self._probe_with_browser(
                 target,
-                cookie_header,
+                effective_cookie,
                 proxy_url=proxy_url,
                 timeout_sec=timeout_sec,
             )
 
-        effective_cookie = cookie_header
         browser_changed: list[str] = []
         if browser_updates:
             effective_cookie, browser_changed = merge_cookie_updates(
-                cookie_header, browser_updates
+                effective_cookie, browser_updates
             )
+        browser_changed = list(dict.fromkeys([*api_changed, *browser_changed]))
 
         headers = {
             "User-Agent": DEFAULT_UA,
