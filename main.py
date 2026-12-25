@@ -8,9 +8,22 @@ from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.message_components import At, Image, Plain, Record, Reply
 from astrbot.api.provider import LLMResponse, ProviderRequest
 from astrbot.api.star import Context, Star
-from astrbot.core.agent.message import AudioURLPart, TextPart
-from astrbot.core.agent.run_context import ContextWrapper
-from astrbot.core.astr_agent_runtime.context import AstrAgentContext
+
+try:
+    from astrbot.core.agent.message import AudioURLPart, TextPart
+except Exception:
+    AudioURLPart = None  # type: ignore[assignment]
+    TextPart = None  # type: ignore[assignment]
+
+try:
+    from astrbot.core.agent.run_context import ContextWrapper
+except Exception:
+    ContextWrapper = Any  # type: ignore[assignment]
+
+try:
+    from astrbot.core.astr_agent_runtime.context import AstrAgentContext
+except Exception:
+    AstrAgentContext = Any  # type: ignore[assignment]
 
 from .cookie_manager import CookieKeepaliveManager
 from .parser_bridge import MultiPlatformBridge
@@ -691,23 +704,34 @@ class LinkContextParserPlugin(Star):
                 msg["content"] = new_parts
         return cleaned_count
 
-    @filter.on_agent_done(priority=10)
-    async def sanitize_direct_voice_before_history_save(
-        self,
-        event: AstrMessageEvent,
-        run_context: ContextWrapper[AstrAgentContext],
-        response: LLMResponse | None,
-    ):
-        """在 Agent 完成本轮响应、AstrBot 持久化会话历史之前，将用户消息中的二进制/路径音频块替换为纯文本占位。
+    @staticmethod
+    def _make_text_part(text: str) -> Any:
+        if TextPart is not None:
+            return TextPart(text=text)
+        return {"type": "text", "text": text}
 
-        这样本轮大模型已经完整听取了音频，但落盘到上下文数据库的记录不再包含 audio_url / input_audio / 本地路径，
-        彻底避免其他读取上下文的插件（记忆插件、日程生成、或切到不支持音频的模型）解析出错或体积膨胀。
-        """
-        if not self.voice_sanitize_history:
-            return
+    @staticmethod
+    def _is_audio_part_obj(part: Any) -> bool:
+        if AudioURLPart is not None and isinstance(part, AudioURLPart):
+            return True
+        if isinstance(part, dict) and part.get("type") in ("audio_url", "input_audio"):
+            return True
+        return getattr(part, "type", None) in ("audio_url", "input_audio")
+
+    @staticmethod
+    def _extract_text_part_str(part: Any) -> str | None:
+        if TextPart is not None and isinstance(part, TextPart):
+            return str(getattr(part, "text", "") or "").strip()
+        if isinstance(part, dict) and part.get("type") == "text":
+            return str(part.get("text") or "").strip()
+        if getattr(part, "type", None) == "text" and hasattr(part, "text"):
+            return str(getattr(part, "text", "") or "").strip()
+        return None
+
+    def _sanitize_agent_run_messages(self, run_context: Any) -> int:
         messages = getattr(run_context, "messages", None)
         if not isinstance(messages, list) or not messages:
-            return
+            return 0
 
         placeholder = self._voice_placeholder_text()
         replaced_messages = 0
@@ -717,53 +741,62 @@ class LinkContextParserPlugin(Star):
             content = getattr(msg, "content", None)
             if not isinstance(content, list):
                 continue
-            has_audio_part = any(
-                isinstance(part, AudioURLPart)
-                or (isinstance(part, dict) and part.get("type") in ("audio_url", "input_audio"))
-                or getattr(part, "type", None) in ("audio_url", "input_audio")
-                for part in content
-            )
-            if not has_audio_part:
+            if not any(self._is_audio_part_obj(part) for part in content):
                 continue
 
             new_parts = []
             added_placeholder = False
             for part in content:
-                is_audio = (
-                    isinstance(part, AudioURLPart)
-                    or (isinstance(part, dict) and part.get("type") in ("audio_url", "input_audio"))
-                    or getattr(part, "type", None) in ("audio_url", "input_audio")
-                )
-                if is_audio:
+                if self._is_audio_part_obj(part):
                     if not added_placeholder:
-                        new_parts.append(TextPart(text=placeholder))
+                        new_parts.append(self._make_text_part(placeholder))
                         added_placeholder = True
                     continue
-                if isinstance(part, TextPart):
-                    txt = (part.text or "").strip()
+                txt = self._extract_text_part_str(part)
+                if txt is not None:
                     if txt.startswith("[Audio Attachment"):
                         continue
                     if (self.voice_prompt_hint and txt == self.voice_prompt_hint) or txt == "[音频]":
                         if not added_placeholder:
-                            new_parts.append(TextPart(text=placeholder))
+                            new_parts.append(self._make_text_part(placeholder))
                             added_placeholder = True
                         continue
                 new_parts.append(part)
 
             if not new_parts:
-                new_parts = [TextPart(text=placeholder)]
+                new_parts = [self._make_text_part(placeholder)]
 
             # 若整条用户消息仅剩单一纯文本，压缩回纯字符串，兼容性最高
-            if len(new_parts) == 1 and isinstance(new_parts[0], TextPart) and not getattr(new_parts[0], "_no_save", False):
-                msg.content = new_parts[0].text
+            if len(new_parts) == 1 and not getattr(new_parts[0], "_no_save", False):
+                single_txt = self._extract_text_part_str(new_parts[0])
+                msg.content = single_txt if single_txt is not None else new_parts
             else:
                 msg.content = new_parts
             replaced_messages += 1
 
-        if replaced_messages:
-            logger.info(
-                f"[链接前置解析·语音直传] 本轮回复已完成，已将 {replaced_messages} 条消息中的音频数据替换为文本占位再写入上下文历史"
-            )
+        return replaced_messages
+
+    if hasattr(filter, "on_agent_done"):
+
+        @filter.on_agent_done(priority=10)
+        async def sanitize_direct_voice_before_history_save(
+            self,
+            event: AstrMessageEvent,
+            run_context: Any,
+            response: LLMResponse | None,
+        ):
+            """在 Agent 完成本轮响应、AstrBot 持久化会话历史之前，将用户消息中的二进制/路径音频块替换为纯文本占位。
+
+            这样本轮大模型已经完整听取了音频，但落盘到上下文数据库的记录不再包含 audio_url / input_audio / 本地路径，
+            彻底避免其他读取上下文的插件（记忆插件、日程生成、或切到不支持音频的模型）解析出错或体积膨胀。
+            """
+            if not self.voice_sanitize_history:
+                return
+            replaced_messages = self._sanitize_agent_run_messages(run_context)
+            if replaced_messages:
+                logger.info(
+                    f"[链接前置解析·语音直传] 本轮回复已完成，已将 {replaced_messages} 条消息中的音频数据替换为文本占位再写入上下文历史"
+                )
 
     @filter.event_message_type(filter.EventMessageType.ALL, priority=80)
     async def pre_parse_links(self, event: AstrMessageEvent):
